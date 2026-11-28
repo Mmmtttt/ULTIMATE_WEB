@@ -59,6 +59,58 @@ export function calculateLoadSequence(centerPage, totalPages) {
   return sequence
 }
 
+// 懒加载窗口默认大小：单次最多主动加载的页数（不写死，供后续设置入口覆盖）
+export const DEFAULT_SEGMENT_BLOCK_SIZE = 50
+
+// 把后端章节数据归一化成统一结构；非法/越界的章节会被丢弃
+export function normalizeChapterSegments(totalPages, chapters) {
+  const safeTotal = Number.isFinite(totalPages) ? Math.max(0, Math.floor(totalPages)) : 0
+  if (safeTotal <= 0 || !Array.isArray(chapters) || chapters.length === 0) return []
+
+  const segments = []
+  for (let index = 0; index < chapters.length; index += 1) {
+    const chapter = chapters[index]
+    if (!chapter) continue
+    const startPage = Number(chapter.start_page)
+    const endPage = Number(chapter.end_page)
+    const pageCount = Number(chapter.page_count)
+    if (!Number.isFinite(startPage) || startPage < 1) continue
+    const safeStart = Math.min(safeTotal, Math.max(1, Math.round(startPage)))
+    const safeEnd = Number.isFinite(endPage)
+      ? Math.min(safeTotal, Math.max(safeStart, Math.round(endPage)))
+      : safeStart
+    const safePageCount = Number.isFinite(pageCount) && pageCount > 0
+      ? Math.round(pageCount)
+      : Math.max(1, safeEnd - safeStart + 1)
+    segments.push({
+      key: chapter.key || `${safeStart}-${index}`,
+      title: chapter.title || `第${index + 1}章`,
+      start_page: safeStart,
+      end_page: safeEnd,
+      page_count: safePageCount
+    })
+  }
+  return segments
+}
+
+// 构建阅读器用的章节段列表；只有「多于一个有效章节」才返回列表，否则返回 []（视为无章节）
+export function buildReaderSegments(totalPages, chapters) {
+  const normalized = normalizeChapterSegments(totalPages, chapters)
+  return normalized.length > 1 ? normalized : []
+}
+
+// 根据全局页号反查所属章节索引（-1 表示未命中）
+export function resolveSegmentByGlobalPage(segments, globalPage) {
+  if (!Array.isArray(segments) || segments.length === 0) return -1
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index]
+    if (globalPage >= segment.start_page && globalPage <= segment.end_page) {
+      return index
+    }
+  }
+  return -1
+}
+
 export function isLikelyLanHost(hostname) {
   const location = getLocation()
   const host = hostname || location?.hostname || ''
