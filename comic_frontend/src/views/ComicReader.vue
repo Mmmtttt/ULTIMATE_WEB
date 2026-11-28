@@ -129,20 +129,26 @@
     
     <!-- 底部控制栏 -->
     <div v-if="showMenu" class="control-bar">
+      <!-- 章节导航（仅多章节时显示，位于 slider 上方） -->
+      <div v-if="hasRealChapters" class="chapter-nav">
+        <van-button size="small" :disabled="!canGoPrevChapter" @click="switchChapter(activeChapterIndex - 1)">上一章</van-button>
+        <span class="chapter-title">{{ activeChapterTitle }}</span>
+        <van-button size="small" :disabled="!canGoNextChapter" @click="switchChapter(activeChapterIndex + 1)">下一章</van-button>
+      </div>
       <div class="progress-section">
-        <span class="page-indicator">{{ Math.round(currentPage) }} / {{ totalPage }}</span>
+        <span class="page-indicator">{{ Math.round(displayCurrentPage) }} / {{ displayTotalPage }}</span>
         <div class="progress-slider-container">
           <input 
             type="range" 
             min="1" 
-            :max="totalPage" 
+            :max="displayTotalPage" 
             v-model="sliderPage"
             @input="handleSliderChange"
             class="progress-slider"
           />
         </div>
         <div class="progress-bar">
-          <div class="progress-fill" :style="{ width: (currentPage / totalPage) * 100 + '%' }"></div>
+          <div class="progress-fill" :style="{ width: (displayCurrentPage / displayTotalPage) * 100 + '%' }"></div>
         </div>
       </div>
       <div class="actions">
@@ -164,11 +170,13 @@ import { useComicStore, useConfigStore } from '@/stores'
 import { comicApi } from '@/api'
 import { buildImageUrl } from '@/api/image'
 import {
-  calculateLoadSequence,
+  buildReaderSegments,
   clampPage,
+  DEFAULT_SEGMENT_BLOCK_SIZE,
   getAdaptiveMaxConcurrent,
   isLikelyLanHost,
   nextAnimationFrame,
+  resolveSegmentByGlobalPage,
   updateViewportHeightCssVar
 } from '@/composables/readerShared'
 import {
@@ -215,6 +223,29 @@ const leftRightContainer = ref(null)
 const upDownContainer = ref(null)
 const readerContent = ref(null)
 const sliderPage = ref(1)
+
+// 章节相关：segments 仅当存在多章时非空，驱动「章节视图」与懒加载窗口
+const segments = ref([])
+const activeChapterIndex = ref(0)
+const activeChapter = computed(() => segments.value[activeChapterIndex.value] || null)
+const activeChapterTitle = computed(() => activeChapter.value?.title || '')
+const hasRealChapters = computed(() => segments.value.length > 1)
+const canGoPrevChapter = computed(() => activeChapterIndex.value > 0)
+const canGoNextChapter = computed(() => activeChapterIndex.value < segments.value.length - 1)
+// 当前章实际页数（以 DOM 渲染范围为准，避免与后端 page_count 不一致）
+const activeChapterPageCount = computed(() =>
+  activeChapter.value ? activeChapter.value.end_page - activeChapter.value.start_page + 1 : 0
+)
+// 底部 slider 与页码提示的「显示域」页数：有章节=当前章页数，无章节=全本页数
+const displayTotalPage = computed(() =>
+  activeChapter.value ? activeChapterPageCount.value : totalPage.value
+)
+// 底部页码提示的「显示域内」页号（1 起）
+const displayCurrentPage = computed(() =>
+  activeChapter.value
+    ? clampPage(currentPage.value - activeChapter.value.start_page + 1, activeChapterPageCount.value)
+    : clampPage(currentPage.value, totalPage.value)
+)
 
 const loadedPages = ref(new Set())
 const loadingPages = ref(new Set())
@@ -328,15 +359,31 @@ const currentZoomImage = computed(() => {
 
 const displayedPageNumbers = computed(() => {
   if (totalPage.value <= 0) return []
-  if (isLeftRightReadingReversed.value) {
-    return Array.from({ length: totalPage.value }, (_, index) => totalPage.value - index)
+  // 章节视图：多章节时 DOM 只渲染当前章的页，其余章的页不进入文档
+  const chapter = activeChapter.value
+  let lo = 1
+  let hi = totalPage.value
+  if (chapter) {
+    lo = chapter.start_page
+    hi = chapter.end_page
   }
-  return Array.from({ length: totalPage.value }, (_, index) => index + 1)
+  const range = Array.from({ length: hi - lo + 1 }, (_, index) => lo + index)
+  return isLeftRightReadingReversed.value ? range.slice().reverse() : range
 })
 
 const getDisplayIndexFromPage = (page, total = totalPage.value) => {
   if (total <= 0) return 0
-  const safePage = clampPage(page, total)
+  // 章节视图下 DOM 只渲染当前章，全局页号需折算成章内偏移
+  const chapter = activeChapter.value
+  let base = 0
+  let safePage = page
+  if (chapter) {
+    base = chapter.start_page - 1
+    safePage = page - base
+    // 章内页数以 DOM 实际渲染范围为准（end_page - start_page + 1）
+    total = chapter.end_page - chapter.start_page + 1
+  }
+  safePage = clampPage(safePage, total)
   if (isLeftRightReadingReversed.value) {
     return total - safePage
   }
@@ -345,11 +392,22 @@ const getDisplayIndexFromPage = (page, total = totalPage.value) => {
 
 const getPageFromDisplayIndex = (index, total = totalPage.value) => {
   if (total <= 0) return 1
-  const safeIndex = Math.max(0, Math.min(total - 1, Number(index) || 0))
-  if (isLeftRightReadingReversed.value) {
-    return clampPage(total - safeIndex, total)
+  const chapter = activeChapter.value
+  let base = 0
+  if (chapter) {
+    base = chapter.start_page - 1
+    // 章内页数以 DOM 实际渲染范围为准
+    total = chapter.end_page - chapter.start_page + 1
   }
-  return clampPage(safeIndex + 1, total)
+  const safeIndex = Math.max(0, Math.min(total - 1, Number(index) || 0))
+  let page
+  if (isLeftRightReadingReversed.value) {
+    page = clampPage(total - safeIndex, total)
+  } else {
+    page = clampPage(safeIndex + 1, total)
+  }
+  // 章内页号加回章节起始偏移，还原成全局页号
+  return page + base
 }
 
 const getContainerStyle = computed(() => {
@@ -786,9 +844,13 @@ const estimatePageFromScroll = (container) => {
     }
 
     if (probePosition <= 0) {
-      return isLeftRightReadingReversed.value ? clampPage(totalPage.value, totalPage.value) : 1
+      const firstPage = activeChapter.value ? activeChapter.value.start_page : 1
+      const lastPage = activeChapter.value ? activeChapter.value.end_page : totalPage.value
+      return isLeftRightReadingReversed.value ? lastPage : firstPage
     }
-    return isLeftRightReadingReversed.value ? 1 : clampPage(totalPage.value, totalPage.value)
+    const firstPage = activeChapter.value ? activeChapter.value.start_page : 1
+    const lastPage = activeChapter.value ? activeChapter.value.end_page : totalPage.value
+    return isLeftRightReadingReversed.value ? firstPage : lastPage
   }
 
   let bestPage = safeCurrentPage
@@ -870,7 +932,10 @@ const writeDisplayedPage = (page) => {
   if (totalPage.value <= 0) return 1
   const safePage = clampPage(page, totalPage.value)
   currentPage.value = safePage
-  sliderPage.value = safePage
+  // slider 绑定显示域页号（有章节时是章内页号，无章节时是全局页号）
+  sliderPage.value = activeChapter.value
+    ? clampPage(safePage - activeChapter.value.start_page + 1, activeChapterPageCount.value)
+    : safePage
   return safePage
 }
 
@@ -927,14 +992,69 @@ const rebuildLoadQueue = (centerPage) => {
     pendingRestorePage.value != null
       ? clampPage(pendingRestorePage.value, totalPage.value)
       : clampPage(centerPage, totalPage.value)
-  const baseSequence = calculateLoadSequence(focusPage, totalPage.value)
-  const sequence = isRestoreBootstrap.value
-    ? baseSequence.filter((pageNum) => {
-        const minPage = Math.max(1, focusPage - 1)
-        const maxPage = Math.min(totalPage.value, focusPage + 24)
-        return pageNum >= minPage && pageNum <= maxPage
-      })
-    : baseSequence
+
+  // 懒加载窗口：确定本次允许进入加载队列的全局页号范围 [lo, hi]
+  // 窗口大小默认 DEFAULT_SEGMENT_BLOCK_SIZE，但不会超出当前显示域
+  // （有章节时是当前章，无章节时是全本）。
+  let domainStart = 1
+  let domainEnd = totalPage.value
+  const chapter = activeChapter.value
+  if (chapter) {
+    domainStart = chapter.start_page
+    domainEnd = chapter.end_page
+  }
+
+  let lo = domainStart
+  let hi = domainEnd
+  const domainSize = domainEnd - domainStart + 1
+  if (domainSize > DEFAULT_SEGMENT_BLOCK_SIZE) {
+    // 当前显示域超过懒加载阈值：只先加载围绕当前页的固定窗口，读到边界再扩展
+    const windowSize = DEFAULT_SEGMENT_BLOCK_SIZE
+    const lookBehind = Math.floor(windowSize / 2)
+    lo = Math.max(domainStart, focusPage - lookBehind)
+    hi = Math.min(domainEnd, lo + windowSize - 1)
+    lo = Math.max(domainStart, hi - windowSize + 1)
+  }
+
+  // 恢复引导期用更窄的窗口，优先让目标页附近先加载
+  const effectiveLo = isRestoreBootstrap.value
+    ? Math.max(domainStart, Math.max(lo, focusPage - 1))
+    : lo
+  const effectiveHi = isRestoreBootstrap.value
+    ? Math.min(domainEnd, Math.min(hi, focusPage + 24))
+    : hi
+
+  const sequence = []
+  const added = new Set()
+  const appendPage = (pageNum) => {
+    if (pageNum < effectiveLo || pageNum > effectiveHi || added.has(pageNum)) return
+    sequence.push(pageNum)
+    added.add(pageNum)
+  }
+
+  // 以 focus 为中心向两端扩散，保证阅读顺序优先
+  appendPage(focusPage)
+  let forwardOffset = 1
+  let backwardOffset = 1
+  const maxSteps = effectiveHi - effectiveLo + 1
+  while (added.size < maxSteps) {
+    const forward = focusPage + forwardOffset
+    const backward = focusPage - backwardOffset
+    if (forward > effectiveHi && backward < effectiveLo) break
+    if (forward <= effectiveHi) {
+      appendPage(forward)
+      forwardOffset += 1
+    }
+    if (backward >= effectiveLo) {
+      appendPage(backward)
+      backwardOffset += 1
+    }
+  }
+
+  // 兜底补齐窗口内剩余页
+  for (let pageNum = effectiveLo; pageNum <= effectiveHi; pageNum += 1) {
+    appendPage(pageNum)
+  }
 
   const nextQueue = []
   for (const pageNum of sequence) {
@@ -1175,6 +1295,8 @@ const loadImages = async () => {
   loadedPages.value = new Set()
   loadingPages.value = new Set()
   loadQueue.value = []
+  segments.value = []
+  activeChapterIndex.value = 0
 
   try {
     if (isThirdPartyMode.value) {
@@ -1216,6 +1338,10 @@ const loadImages = async () => {
       images.value = imageData.map((_, index) => buildImageUrl(comicId.value, index + 1))
       totalPage.value = images.value.length
 
+      // 章节视图：仅当存在多章时生效；无章节/单章节时 segments 为空，回退全本逻辑
+      segments.value = buildReaderSegments(totalPage.value, comic?.chapters || [])
+      activeChapterIndex.value = 0
+
       const routePage = Number(route.query.page)
       const hasExplicitPage = Number.isFinite(routePage) && routePage > 0
       const initialPage = clampPage(
@@ -1223,8 +1349,18 @@ const loadImages = async () => {
         totalPage.value
       )
 
+      // 根据初始页定位所属章节（有章节时）
+      if (segments.value.length > 1) {
+        const resolved = resolveSegmentByGlobalPage(segments.value, initialPage)
+        if (resolved >= 0) {
+          activeChapterIndex.value = resolved
+        }
+      }
+
       currentPage.value = initialPage
-      sliderPage.value = initialPage
+      sliderPage.value = activeChapter.value
+        ? clampPage(initialPage - activeChapter.value.start_page + 1, activeChapterPageCount.value)
+        : initialPage
       lastCommittedPage.value = initialPage
       lastSavedPage.value = initialPage
 
@@ -1304,19 +1440,58 @@ const jumpToPage = async (page, smooth = true, options = {}) => {
 }
 
 const prevPage = () => {
-  const targetPage = Math.max(1, clampPage(currentPage.value, totalPage.value) - 1)
+  // 章节视图下：已在章首页时不再跨章，停住（用户须点「上一章」）
+  const current = clampPage(currentPage.value, totalPage.value)
+  const chapter = activeChapter.value
+  const lowerBound = chapter ? chapter.start_page : 1
+  const targetPage = Math.max(lowerBound, current - 1)
   void jumpToPage(targetPage, true, { reason: 'step' })
 }
 
 const nextPage = () => {
-  const targetPage = Math.min(totalPage.value, clampPage(currentPage.value, totalPage.value) + 1)
+  // 章节视图下：已在章末页时不再跨章，停住（用户须点「下一章」）
+  const current = clampPage(currentPage.value, totalPage.value)
+  const chapter = activeChapter.value
+  const upperBound = chapter ? chapter.end_page : totalPage.value
+  const targetPage = Math.min(upperBound, current + 1)
   void jumpToPage(targetPage, true, { reason: 'step' })
+}
+
+// 显示域页号（有章节时是章内页号）→ 全局页号
+const toGlobalPage = (displayPage) => {
+  const chapter = activeChapter.value
+  if (!chapter) return clampPage(displayPage, totalPage.value)
+  return clampPage(chapter.start_page - 1 + Number(displayPage || 1), chapter.end_page)
+}
+
+// 显式切换章节：跳到目标章首页，并重建懒加载窗口
+const switchChapter = async (index) => {
+  if (!Number.isFinite(index) || index < 0 || index >= segments.value.length) return
+  if (index === activeChapterIndex.value) return
+  if (!isThirdPartyMode.value) {
+    await flushProgressSave(clampPage(currentPage.value, totalPage.value))
+  }
+  activeChapterIndex.value = index
+  const targetChapter = activeChapter.value
+  const targetPage = targetChapter ? targetChapter.start_page : 1
+  // 复用上游恢复机制：等目标页图片加载后精确对齐，避免懒加载下高度为 0 导致跳错
+  const restoreSession = nextRestoreSessionToken()
+  pendingRestorePage.value = targetPage
+  restoreRetryCount = 0
+  clearRestoreRetry()
+  clearRestoreBootstrap()
+  writeDisplayedPage(targetPage)
+  preloadImages(targetPage)
+  await nextTick()
+  await nextAnimationFrame()
+  void tryRestorePendingPage(restoreSession)
 }
 
 const handleSliderChange = () => {
   const page = parseInt(sliderPage.value, 10)
-  if (page >= 1 && page <= totalPage.value) {
-    void jumpToPage(page, false, { reason: 'slider' })
+  if (page >= 1 && page <= displayTotalPage.value) {
+    // slider 存的是显示域页号，转回全局页号再跳转
+    void jumpToPage(toGlobalPage(page), false, { reason: 'slider' })
   }
 }
 
@@ -2490,6 +2665,25 @@ onUnmounted(() => {
   background: #1989fa;
   border-radius: 2px;
   transition: width 0.1s ease;
+}
+
+.chapter-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.chapter-title {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 500;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .actions {
