@@ -708,6 +708,7 @@ class TaskManager:
                 from protocol.platform_meta import split_prefixed_id
                 
                 total_comics = len(converted_data.get('comics', []))
+                failed_download_ids = set()
                 for idx, comic in enumerate(converted_data.get('comics', [])):
                     try:
                         _platform_key, original_id, _manifest = split_prefixed_id(
@@ -732,14 +733,39 @@ class TaskManager:
                             show_progress=False
                         )
                         
-                        if success:
-                            comic['total_page'] = normalize_total_page(
-                                detail.get('local_pages', detail.get('pages_count', comic['total_page'])),
-                                default=normalize_total_page(comic.get('total_page', 0))
+                        download_detail = detail if isinstance(detail, dict) else {}
+                        reported_pages = download_detail.get(
+                            'local_pages', download_detail.get('pages_count')
+                        )
+                        local_pages = normalize_total_page(reported_pages or 0)
+                        if not success or (reported_pages is not None and local_pages <= 0):
+                            failed_download_ids.add(str(comic.get('id') or ''))
+                            error_logger.error(
+                                "漫画资源下载未完成，跳过本地库落库: comic_id=%s success=%s local_pages=%s",
+                                comic.get('id'), success, local_pages,
                             )
+                            continue
+
+                        comic['total_page'] = normalize_total_page(
+                            reported_pages,
+                            default=normalize_total_page(comic.get('total_page', 0)),
+                        )
                         
                     except Exception as e:
+                        failed_download_ids.add(str(comic.get('id') or ''))
                         error_logger.error(f"下载漫画失败: {e}")
+
+                if failed_download_ids:
+                    converted_data['comics'] = [
+                        comic for comic in converted_data.get('comics', [])
+                        if str(comic.get('id') or '') not in failed_download_ids
+                    ]
+                    if not converted_data['comics']:
+                        return {
+                            'success': False,
+                            'error': '漫画元数据已获取，但图片资源下载失败或为空，未写入本地库',
+                            'failed_ids': sorted(failed_download_ids),
+                        }
 
             comic_source = 'local' if task.target == 'home' else 'preview'
             for comic in converted_data.get('comics', []):
@@ -754,8 +780,9 @@ class TaskManager:
             actual_imported_count = self._save_to_database(converted_data, task.target)
             
             return {
-                'success': True,
+                'success': actual_imported_count > 0 or not failed_download_ids,
                 'imported_count': actual_imported_count,
+                'failed_ids': sorted(failed_download_ids) if task.target == 'home' else [],
                 'title': task.title,
                 'content_type': 'comic'
             }

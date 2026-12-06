@@ -255,6 +255,56 @@ def test_execute_comic_import_backfills_storage_fields_before_save(tmp_path, mon
     assert saved["comics"][0]["storage_path_kind"] == "local_dir"
 
 
+def test_execute_comic_import_does_not_save_metadata_when_assets_are_empty(tmp_path, monkeypatch):
+    manager = _build_manager(tmp_path, monkeypatch)
+
+    json_file = tmp_path / "comics_database.json"
+    recommendation_file = tmp_path / "recommendations_database.json"
+    tags_file = tmp_path / "tags_database.json"
+    json_file.write_text(json.dumps({"comics": [], "total_comics": 0}, ensure_ascii=False), encoding="utf-8")
+    recommendation_file.write_text(json.dumps({"recommendations": [], "total_recommendations": 0}, ensure_ascii=False), encoding="utf-8")
+    tags_file.write_text(json.dumps({"tags": []}, ensure_ascii=False), encoding="utf-8")
+
+    monkeypatch.setattr(task_manager_module, "JSON_FILE", str(json_file))
+    monkeypatch.setattr(task_manager_module, "RECOMMENDATION_JSON_FILE", str(recommendation_file))
+    constants_module = importlib.import_module("core.constants")
+    monkeypatch.setattr(constants_module, "TAGS_JSON_FILE", str(tags_file))
+    monkeypatch.setattr(manager, "_resolve_comic_manifest", lambda platform: None)
+    monkeypatch.setattr(manager, "_resolve_comic_download_dir", lambda platform: str(tmp_path / "downloads"))
+    monkeypatch.setattr(
+        manager,
+        "_convert_to_standard_format",
+        lambda albums, existing_tags, platform: {
+            "comics": [{"id": "CATEST001", "title": "No Assets", "total_page": 12}],
+            "tags": [],
+        },
+    )
+
+    platform_service_module = importlib.import_module("protocol.platform_service")
+
+    class _FakePlatformService:
+        def get_album_by_id(self, platform, comic_id):
+            return {"albums": [{"album_id": "TEST001", "title": "No Assets", "pages": 12}]}
+
+        def download_album(self, platform, original_id, download_dir=None, show_progress=False):
+            return ({"local_pages": 0}, False)
+
+    monkeypatch.setattr(platform_service_module, "get_platform_service", lambda: _FakePlatformService())
+    monkeypatch.setattr(
+        importlib.import_module("protocol.platform_meta"),
+        "split_prefixed_id",
+        lambda comic_id, media_type="comic": ("CA", "TEST001", None),
+    )
+
+    task_id = manager.create_task(platform="CA", import_type="by_id", target="home", comic_id="TEST001")
+    result = manager._execute_import(manager.get_task(task_id))
+
+    assert result["success"] is False
+    assert result["failed_ids"] == ["CATEST001"]
+    saved = json.loads(json_file.read_text(encoding="utf-8"))
+    assert saved["comics"] == []
+
+
 def test_execute_video_import_backfills_storage_fields_for_preview_records(tmp_path, monkeypatch):
     manager = _build_manager(tmp_path, monkeypatch)
 
