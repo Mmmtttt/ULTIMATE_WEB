@@ -36,6 +36,8 @@ from application.teledrive_app_service import (
 )
 import os
 import time
+import requests
+from urllib.parse import quote, urlparse
 
 comic_bp = Blueprint('comic', __name__)
 comic_service = ComicAppService()
@@ -63,6 +65,79 @@ def _stream_teledrive_comic_page(comic_id: str, page_num: int):
         method=request.method,
         incoming_headers=request.headers,
     )
+
+
+def _find_comic_cover_request_profile(target_url: str):
+    parsed = urlparse(str(target_url or "").strip())
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+
+    for manifest in get_protocol_gateway().list_manifests(media_type="comic"):
+        policy = dict(getattr(manifest, "resource_policy", {}) or {})
+        assets = dict(policy.get("assets") or {})
+        cover_policy = dict(assets.get("cover") or {})
+        for profile in cover_policy.get("request_profiles") or []:
+            if not isinstance(profile, dict):
+                continue
+            hosts = [str(host or "").strip().lower() for host in profile.get("match_hosts", [])]
+            host = parsed.hostname.lower()
+            if not any(host == allowed or host.endswith(f".{allowed}") for allowed in hosts if allowed):
+                continue
+            prefixes = [str(prefix or "") for prefix in profile.get("path_prefixes", [])]
+            if prefixes and not any(parsed.path.startswith(prefix) for prefix in prefixes):
+                continue
+            return profile
+    return None
+
+
+@comic_bp.route('/third-party/cover-proxy', methods=['GET', 'HEAD'])
+def proxy_third_party_comic_cover():
+    target_url = request.args.get("url", "")
+    profile = _find_comic_cover_request_profile(target_url)
+    if not profile:
+        return Response("Unsupported comic cover URL", status=400)
+
+    upstream = None
+    try:
+        headers = {
+            "User-Agent": request.headers.get("User-Agent") or "Mozilla/5.0",
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Referer": str(profile.get("referer") or ""),
+        }
+        upstream = requests.request(
+            request.method,
+            target_url,
+            headers=headers,
+            stream=True,
+            timeout=(5, 20),
+        )
+        content_type = str(upstream.headers.get("Content-Type") or "").lower()
+        if upstream.status_code != 200 or not content_type.startswith("image/"):
+            status_code = upstream.status_code or 502
+            upstream.close()
+            return Response("Comic cover unavailable", status=status_code)
+
+        def generate():
+            try:
+                for chunk in upstream.iter_content(chunk_size=65536):
+                    if chunk:
+                        yield chunk
+            finally:
+                upstream.close()
+
+        return Response(
+            stream_with_context(generate()),
+            status=200,
+            headers={
+                "Content-Type": content_type,
+                "Cache-Control": "public, max-age=3600",
+            },
+        )
+    except requests.RequestException as exc:
+        error_logger.warning("代理第三方漫画封面失败: %s", exc)
+        if upstream is not None:
+            upstream.close()
+        return Response("Comic cover request failed", status=502)
     headers = service.filter_headers(upstream.headers, service.STREAM_RESPONSE_HEADERS)
     status_code = int(getattr(upstream, "status_code", 200) or 200)
     if request.method == "HEAD":
@@ -872,6 +947,13 @@ def search_third_party_comics():
                         album_with_platform['platform_page'] = result.get('page', 1)
                         album_with_platform['platform_total_pages'] = result.get('total_pages')
                         album_with_platform['platform_has_next'] = result.get('has_next', False)
+                        cover_url = str(album_with_platform.get("cover_url") or "").strip()
+                        cover_profile = _find_comic_cover_request_profile(cover_url)
+                        if cover_profile and cover_profile.get("frontend_proxy") is True:
+                            album_with_platform["cover_url"] = (
+                                "/api/v1/comic/third-party/cover-proxy?url="
+                                + quote(cover_url, safe="")
+                            )
                         albums_with_platform.append(album_with_platform)
                     
                     platform_results[plat] = {
