@@ -63,7 +63,7 @@ async function waitPageIndicator(page, expectedText) {
  *   3. 校验页码恢复为第 2 页、图片地址指向后端图片接口。
  *   4. 校验已发出轻量 detail 请求，且普通本地漫画不再请求全量 images 列表。
  * - 预期结果:
- *   1. 页面可正常渲染且页码为 2/3。
+ *   1. 页面可正常渲染且页码为当前章节内的 2/2。
  *   2. 读图 URL 命中 /api/v1/comic/image。
  *   3. 请求链路包含 /comic/detail?include_chapters=false，且不包含 /comic/images。
  * - 历史变更:
@@ -75,7 +75,7 @@ test("local reader restores route page and loads backend images", async ({ page 
 
   await openReaderAndShowMenu(page, `/reader/${COMIC_ID}?page=2`);
   await expect(page.locator(".left-right-mode")).toBeVisible();
-  await waitPageIndicator(page, "2/3");
+  await waitPageIndicator(page, "2/2");
 
   await expect
     .poll(async () => {
@@ -114,8 +114,8 @@ test("local reader restores route page and loads backend images", async ({ page 
  *   3. 切换阅读模式（左右 -> 上下）。
  *   4. 校验页码仍保持在当前页，并校验进度 PUT 请求体。
  * - 预期结果:
- *   1. 页码从 1/3 变为 2/3。
- *   2. 模式切换后保持 2/3，不跳页。
+ *   1. 页码从当前章节内的 1/2 变为 2/2。
+ *   2. 模式切换后保持 2/2，不跳页。
  *   3. 发送 /api/v1/comic/progress，且 current_page=2。
  * - 历史变更:
  *   - 2026-03-24: 初始创建，覆盖阅读进度与模式切换关键交互。
@@ -125,7 +125,7 @@ test("local reader keeps anchor page when toggling mode and persists progress", 
 }) => {
   await setReaderDefaultConfig(page, { defaultPageMode: "left_right" });
   await openReaderAndShowMenu(page, `/reader/${COMIC_ID}?page=1`);
-  await waitPageIndicator(page, "1/3");
+  await waitPageIndicator(page, "1/2");
 
   const progressRequestPromise = page.waitForRequest(
     (request) =>
@@ -137,12 +137,12 @@ test("local reader keeps anchor page when toggling mode and persists progress", 
   );
 
   await page.keyboard.press("ArrowRight");
-  await waitPageIndicator(page, "2/3");
+  await waitPageIndicator(page, "2/2");
   await progressRequestPromise;
 
   await page.locator(".mode-btn").click();
   await expect(page.locator(".up-down-mode")).toBeVisible();
-  await waitPageIndicator(page, "2/3");
+  await waitPageIndicator(page, "2/2");
 
   await expect
     .poll(() =>
@@ -183,16 +183,17 @@ test("local reader uses configured default page mode on first render", async ({ 
 
 /**
  * 用例描述:
- * - 用例目的: 看护本地阅读页「单页浏览」模式，确保开启后每次仅渲染当前页，且翻页仍正常工作。
+ * - 用例目的: 看护分章节阅读中的「单页浏览」模式，确保 DOM 仅包含当前章页面，并可在章节间定位。
  * - 测试步骤:
  *   1. 预先注入 singlePageBrowsing=true 的 comic_config。
  *   2. 打开 /reader/COMIC_ALPHA100001?page=2 并展示控制栏。
- *   3. 校验 single-page-mode 生效、仅渲染一张图片、初始定位到第 2 页。
- *   4. 触发下一页并校验仍仅渲染一张图片且图片 URL 切换到第 3 页。
+ *   3. 校验 single-page-mode 生效，当前章节只渲染两页且定位到第 2 页。
+ *   4. 切换到下一章，校验页码重置为章内第 1 页且图片为全书第 3 页。
+ *   5. 切换阅读方向后仍保持下一章定位和单页 DOM。
  * - 预期结果:
  *   1. 阅读容器带有 single-page-mode 类。
- *   2. `.comic-image` 数量始终为 1。
- *   3. 页码从 2/3 正常切换为 3/3，图片 URL 对应 page_num=3。
+ *   2. 当前章节仅包含 2 个页面节点；下一章只包含 1 个页面节点。
+ *   3. 章节页码从 2/2 切换到 1/1，图片 URL 对应全书 page_num=3。
  * - 历史变更:
  *   - 2026-03-24: 新增，覆盖单页浏览核心行为门禁。
  */
@@ -206,11 +207,11 @@ test("local reader single-page mode keeps centered snap paging in left-right and
 
   await openReaderAndShowMenu(page, `/reader/${COMIC_ID}?page=2`);
   await expect(page.locator(".left-right-mode.single-page-mode")).toBeVisible();
-  await waitPageIndicator(page, "2/3");
+  await waitPageIndicator(page, "2/2");
 
   await expect
     .poll(() => page.locator(".left-right-mode .page").count())
-    .toBe(3);
+    .toBe(2);
 
   await expect
     .poll(() =>
@@ -230,19 +231,15 @@ test("local reader single-page mode keeps centered snap paging in left-right and
     )
     .toBeLessThan(28);
 
-  await page.evaluate(() => {
-    const container = document.querySelector(".left-right-mode.single-page-mode");
-    if (!container) return;
-    container.scrollLeft = container.clientWidth * 1.3;
-  });
-  await waitPageIndicator(page, "2/3");
-
-  await page.evaluate(() => {
-    const container = document.querySelector(".left-right-mode.single-page-mode");
-    if (!container) return;
-    container.scrollLeft = container.clientWidth * 1.45;
-  });
-  await waitPageIndicator(page, "3/3");
+  await page.getByRole("button", { name: "下一章" }).click();
+  await waitPageIndicator(page, "1/1");
+  await expect
+    .poll(() => page.locator(".left-right-mode .page").count())
+    .toBe(1);
+  await expect(page.locator(".comic-image").first()).toHaveAttribute(
+    "src",
+    new RegExp(`/api/v1/comic/image\\?comic_id=${COMIC_ID}&page_num=3`),
+  );
 
   await expect
     .poll(() =>
@@ -250,7 +247,7 @@ test("local reader single-page mode keeps centered snap paging in left-right and
         const container = document.querySelector(".left-right-mode.single-page-mode");
         if (!container) return Number.POSITIVE_INFINITY;
         const pages = container.querySelectorAll(".page");
-        const target = pages[2];
+        const target = pages[0];
         const image = target?.querySelector("img");
         if (!target || !image) return Number.POSITIVE_INFINITY;
         const c = container.getBoundingClientRect();
@@ -264,18 +261,18 @@ test("local reader single-page mode keeps centered snap paging in left-right and
 
   await page.locator(".mode-btn").click();
   await expect(page.locator(".up-down-mode.single-page-mode")).toBeVisible();
-  await waitPageIndicator(page, "3/3");
+  await waitPageIndicator(page, "1/1");
 
   await expect
     .poll(() => page.locator(".up-down-mode .up-down-page").count())
-    .toBe(3);
+    .toBe(1);
   await expect
     .poll(() =>
       page.evaluate(() => {
         const container = document.querySelector(".up-down-mode.single-page-mode");
         if (!container) return Number.POSITIVE_INFINITY;
         const pages = container.querySelectorAll(".up-down-page");
-        const target = pages[2];
+        const target = pages[0];
         const image = target?.querySelector("img");
         if (!target || !image) return Number.POSITIVE_INFINITY;
         const c = container.getBoundingClientRect();
