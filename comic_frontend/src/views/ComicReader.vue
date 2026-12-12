@@ -43,16 +43,16 @@
         <div class="page-track page-track-horizontal" :style="getContentStyle">
           <div 
             v-for="(pageNum, index) in displayedPageNumbers" 
-            :key="`lr-${pageNum}-${index}`"
+            :key="`lr-${pageNum}`"
             class="page"
           >
             <img 
-              :src="getImageSrc(pageNum)" 
+              :src="getImageSrc(pageNum) || undefined"
               class="comic-image"
               decoding="async"
               :loading="getImageLoading(pageNum)"
               draggable="false"
-              @load="handlePageImageLoad(pageNum)"
+              @load="handlePageImageLoad"
               @click="handleImageClick"
               @mousedown="startDrag($event, index)"
             />
@@ -77,16 +77,16 @@
         <div class="page-track page-track-vertical" :style="getContentStyle">
           <div 
             v-for="(pageNum, index) in displayedPageNumbers" 
-            :key="`ud-${pageNum}-${index}`" 
+            :key="`ud-${pageNum}`"
             class="up-down-page"
           >
             <img 
-              :src="getImageSrc(pageNum)" 
+              :src="getImageSrc(pageNum) || undefined"
               class="comic-image"
               decoding="async"
               :loading="getImageLoading(pageNum)"
               draggable="false"
-              @load="handlePageImageLoad(pageNum)"
+              @load="handlePageImageLoad"
               @click="handleImageClick"
               @mousedown="startDrag($event, index)"
             />
@@ -165,6 +165,7 @@
 
 <script setup>
 import { ref, onMounted, computed, watch, nextTick, onUnmounted } from 'vue'
+import { useReaderLayout } from '@/composables/useReaderLayout'
 import { useRoute } from 'vue-router'
 import { useComicStore, useConfigStore } from '@/stores'
 import { comicApi } from '@/api'
@@ -175,7 +176,6 @@ import {
   DEFAULT_SEGMENT_BLOCK_SIZE,
   getAdaptiveMaxConcurrent,
   isLikelyLanHost,
-  nextAnimationFrame,
   resolveSegmentByGlobalPage,
   updateViewportHeightCssVar
 } from '@/composables/readerShared'
@@ -312,7 +312,6 @@ const isLeftRightReadingReversed = computed(() =>
 )
 const lastCommittedPage = ref(1)
 const lastSavedPage = ref(0)
-const pendingRestorePage = ref(null)
 const isRestoreBootstrap = ref(false)
 const singlePageSwipeActive = ref(false)
 const singlePageSwipeStartX = ref(0)
@@ -324,15 +323,13 @@ let scrollIdleTimer = null
 let programmaticScrollTimer = null
 let resizeAlignTimer = null
 let scrollRafId = 0
-let restoreRetryTimer = null
-let restoreRetryCount = 0
 let pageUpdateRafId = 0
 let inertiaRafId = 0
 let programmaticScrollAnimationRafId = 0
 let programmaticScrollAnimationToken = 0
 let restoreBootstrapTimer = null
 let scrollObservationToken = 0
-let restoreSessionToken = 0
+let imageSession = 0
 let mobileSingleTapTimer = null
 const SINGLE_PAGE_SWITCH_THRESHOLD = 0.38
 const SINGLE_PAGE_ANIMATION_DURATION_MS = 120
@@ -532,7 +529,7 @@ const resetZoomState = () => {
   touchPanVelocityY.value = 0
   touchPanLastTime.value = 0
   if (activeContainer.value) {
-    updatePageFromScroll()
+    queuePageUpdate()
   }
 }
 
@@ -553,7 +550,7 @@ const applyZoomLevel = (nextLevel) => {
     touchPanVelocityY.value = 0
     touchPanLastTime.value = 0
     if (activeContainer.value) {
-      updatePageFromScroll()
+      queuePageUpdate()
     }
   }
 }
@@ -605,7 +602,7 @@ const zoomAtPoint = (nextLevel, anchorPoint, container) => {
 
   applyZoomLevel(clamped)
   if (activeContainer.value) {
-    updatePageFromScroll()
+    queuePageUpdate()
   }
 }
 
@@ -654,16 +651,26 @@ const invalidateScrollObservation = () => {
   clearScrollCommitTimer()
 }
 
-const nextRestoreSessionToken = () => {
-  restoreSessionToken += 1
-  return restoreSessionToken
-}
-
-const getPageElements = (container) => {
-  if (!container) return []
-  const selector = pageMode.value === 'left_right' ? '.page' : '.up-down-page'
-  return Array.from(container.querySelectorAll(selector))
-}
+const { getPageScrollOffset, visiblePage, handlePageImageLoad, rememberAlignment, isAligned } =
+  useReaderLayout({
+    activeContainer, pageMode, currentPage, isSinglePageBrowsing, zoomLevel,
+    getDisplayIndexFromPage, getPageFromDisplayIndex,
+    onLayoutShift(applied, remainder) {
+      const horizontal = pageMode.value === 'left_right'
+      const dragOrigin = horizontal ? dragStartScrollX : dragStartScrollY
+      dragOrigin.value += applied
+      if (zoomLevel.value <= 1) return
+      // Preserve the pinch/drag origin even if the browser clamped the scroll.
+      const pinchCenter = horizontal ? touchPinchLastCenterX : touchPinchLastCenterY
+      const pan = horizontal ? panX : panY
+      const mouseOrigin = horizontal ? zoomDragStartPanX : zoomDragStartPanY
+      const touchOrigin = horizontal ? touchPanStartPanX : touchPanStartPanY
+      pinchCenter.value += applied
+      pan.value -= remainder
+      mouseOrigin.value -= remainder
+      touchOrigin.value -= remainder
+    }
+  })
 
 const getAxisStart = (element) => {
   if (!element) return 0
@@ -675,28 +682,6 @@ const getAxisExtent = (element) => {
   return pageMode.value === 'left_right' ? element.offsetWidth : element.offsetHeight
 }
 
-const getRectAxisStart = (rect) => {
-  if (!rect) return 0
-  return pageMode.value === 'left_right' ? rect.left : rect.top
-}
-
-const getRectAxisEnd = (rect) => {
-  if (!rect) return 0
-  return pageMode.value === 'left_right' ? rect.right : rect.bottom
-}
-
-const getRectAxisCenter = (rect) => {
-  if (!rect) return 0
-  return (getRectAxisStart(rect) + getRectAxisEnd(rect)) / 2
-}
-
-const getPageElementByNumber = (container, page) => {
-  const pages = getPageElements(container)
-  if (!pages.length) return null
-  const index = getDisplayIndexFromPage(page, pages.length)
-  return pages[index] || null
-}
-
 const getViewportExtent = (container) => {
   if (!container) return 0
   return pageMode.value === 'left_right' ? container.clientWidth : container.clientHeight
@@ -705,26 +690,6 @@ const getViewportExtent = (container) => {
 const getContainerScrollPosition = (container) => {
   if (!container) return 0
   return pageMode.value === 'left_right' ? container.scrollLeft : container.scrollTop
-}
-
-const isPageExtentReady = (container, page) => {
-  const element = getPageElementByNumber(container, page)
-  return getAxisExtent(element) > 0
-}
-
-const isScrollAlignedWithPage = (container, page) => {
-  if (!container) return false
-  if (!isPageExtentReady(container, page)) return false
-
-  const element = getPageElementByNumber(container, page)
-  if (!element) return false
-
-  const containerRect = container.getBoundingClientRect()
-  const elementRect = element.getBoundingClientRect()
-  const targetOffset = getRectAxisStart(elementRect)
-  const currentOffset = getRectAxisStart(containerRect)
-  const tolerance = Math.max(2, getViewportExtent(container) * 0.02)
-  return Math.abs(currentOffset - targetOffset) <= tolerance
 }
 
 const scrollToPosition = (container, position, behavior) => {
@@ -791,109 +756,46 @@ const animateSinglePageScroll = (container, position) => {
   programmaticScrollAnimationRafId = requestNextFrame(step)
 }
 
-const getPageScrollOffset = (container, page) => {
-  const pages = getPageElements(container)
-  if (!pages.length) return 0
-  const targetIndex = getDisplayIndexFromPage(page, pages.length)
-  return getAxisStart(pages[targetIndex])
-}
-
-const shouldHoldRestoreLock = (targetPage) =>
-  pageMode.value === 'left_right' &&
-  !isSinglePageBrowsing.value &&
-  targetPage > 1 &&
-  isRestoreBootstrap.value
-
 const estimatePageFromScroll = (container) => {
-  const pages = getPageElements(container)
-  if (!pages.length || totalPage.value <= 0) return 1
-
-  const safeCurrentPage = clampPage(currentPage.value, totalPage.value)
-  const containerRect = container.getBoundingClientRect()
-  const viewportStart = getRectAxisStart(containerRect)
-  const viewportEnd = getRectAxisEnd(containerRect)
-  const viewportCenter = getRectAxisCenter(containerRect)
+  if (!isSinglePageBrowsing.value || zoomLevel.value > 1) return visiblePage(container)
+  const pages = container.firstElementChild.children
   const epsilon = 0.5
 
-  if (isSinglePageBrowsing.value) {
-    const viewportExtent = Math.max(1, getViewportExtent(container))
-    const currentScroll = getContainerScrollPosition(container)
-    const delta = currentScroll - lastObservedScrollPosition
-    const normalizedDelta = isLeftRightReadingReversed.value ? -delta : delta
-    if (Math.abs(normalizedDelta) > 0.5) {
-      lastSinglePageDirection = normalizedDelta > 0 ? 1 : -1
-    }
-    lastObservedScrollPosition = currentScroll
-
-    const probeRatio =
-      lastSinglePageDirection > 0
-        ? 1 - SINGLE_PAGE_SWITCH_THRESHOLD
-        : lastSinglePageDirection < 0
-          ? SINGLE_PAGE_SWITCH_THRESHOLD
-          : 0.5
-    const probePosition = currentScroll + viewportExtent * probeRatio
-
-    for (let index = 0; index < pages.length; index += 1) {
-      const extent = getAxisExtent(pages[index])
-      if (extent <= 0) continue
-      const start = getAxisStart(pages[index])
-      const end = start + extent
-      if (probePosition >= start - epsilon && probePosition < end - epsilon) {
-        return getPageFromDisplayIndex(index, totalPage.value)
-      }
-    }
-
-    if (probePosition <= 0) {
-      const firstPage = activeChapter.value ? activeChapter.value.start_page : 1
-      const lastPage = activeChapter.value ? activeChapter.value.end_page : totalPage.value
-      return isLeftRightReadingReversed.value ? lastPage : firstPage
-    }
-    const firstPage = activeChapter.value ? activeChapter.value.start_page : 1
-    const lastPage = activeChapter.value ? activeChapter.value.end_page : totalPage.value
-    return isLeftRightReadingReversed.value ? firstPage : lastPage
+  const viewportExtent = Math.max(1, getViewportExtent(container))
+  const currentScroll = getContainerScrollPosition(container)
+  const delta = currentScroll - lastObservedScrollPosition
+  const normalizedDelta = isLeftRightReadingReversed.value ? -delta : delta
+  if (Math.abs(normalizedDelta) > 0.5) {
+    lastSinglePageDirection = normalizedDelta > 0 ? 1 : -1
   }
+  lastObservedScrollPosition = currentScroll
 
-  let bestPage = safeCurrentPage
-  let bestVisible = -1
-  let bestDistance = Number.POSITIVE_INFINITY
+  const probeRatio =
+    lastSinglePageDirection > 0
+      ? 1 - SINGLE_PAGE_SWITCH_THRESHOLD
+      : lastSinglePageDirection < 0
+        ? SINGLE_PAGE_SWITCH_THRESHOLD
+        : 0.5
+  const probePosition = currentScroll + viewportExtent * probeRatio
 
   for (let index = 0; index < pages.length; index += 1) {
-    const rect = pages[index].getBoundingClientRect()
-    const extent = pageMode.value === 'left_right' ? rect.width : rect.height
+    const extent = getAxisExtent(pages[index])
     if (extent <= 0) continue
-
-    const pageStart = getRectAxisStart(rect)
-    const pageEnd = getRectAxisEnd(rect)
-    const visibleExtent = Math.max(0, Math.min(pageEnd, viewportEnd) - Math.max(pageStart, viewportStart))
-    if (visibleExtent <= 0 && bestVisible >= 0) {
-      continue
-    }
-
-    const centerDistance = Math.abs(getRectAxisCenter(rect) - viewportCenter)
-    if (
-      visibleExtent > bestVisible + epsilon ||
-      (Math.abs(visibleExtent - bestVisible) <= epsilon && centerDistance < bestDistance - epsilon)
-    ) {
-      bestPage = getPageFromDisplayIndex(index, totalPage.value)
-      bestVisible = visibleExtent
-      bestDistance = centerDistance
-    }
-  }
-
-  if (bestVisible > 0) {
-    return clampPage(bestPage, totalPage.value)
-  }
-
-  for (let index = 0; index < pages.length; index += 1) {
-    const rect = pages[index].getBoundingClientRect()
-    const extent = pageMode.value === 'left_right' ? rect.width : rect.height
-    if (extent <= 0) continue
-    if (getRectAxisEnd(rect) > viewportStart + epsilon) {
+    const start = getAxisStart(pages[index])
+    const end = start + extent
+    if (probePosition >= start - epsilon && probePosition < end - epsilon) {
       return getPageFromDisplayIndex(index, totalPage.value)
     }
   }
 
-  return safeCurrentPage
+  if (probePosition <= 0) {
+    const firstPage = activeChapter.value ? activeChapter.value.start_page : 1
+    const lastPage = activeChapter.value ? activeChapter.value.end_page : totalPage.value
+    return isLeftRightReadingReversed.value ? lastPage : firstPage
+  }
+  const firstPage = activeChapter.value ? activeChapter.value.start_page : 1
+  const lastPage = activeChapter.value ? activeChapter.value.end_page : totalPage.value
+  return isLeftRightReadingReversed.value ? firstPage : lastPage
 }
 
 const flushProgressSave = async (page) => {
@@ -964,9 +866,9 @@ const scheduleScrollCommit = (observationToken = scrollObservationToken) => {
 
   scrollIdleTimer = setTimeout(() => {
     if (observationToken !== scrollObservationToken) return
-    if (isProgrammaticScroll.value || totalPage.value <= 0) return
+    if (totalPage.value <= 0 || (isSinglePageBrowsing.value && isProgrammaticScroll.value)) return
     const container = activeContainer.value
-    if (container && isSinglePageBrowsing.value && zoomLevel.value <= 1 && pendingRestorePage.value == null) {
+    if (container && isSinglePageBrowsing.value && zoomLevel.value <= 1) {
       const settledPage = estimatePageFromScroll(container)
       commitReadingPage(settledPage)
 
@@ -974,7 +876,7 @@ const scheduleScrollCommit = (observationToken = scrollObservationToken) => {
       const currentOffset = getContainerScrollPosition(container)
       const settleTolerance = Math.max(2, getViewportExtent(container) * 0.02)
       if (Math.abs(currentOffset - targetOffset) > settleTolerance) {
-        void jumpToPage(settledPage, true, { reason: 'single-page-settle' })
+        void jumpToPage(settledPage, true)
       }
       return
     }
@@ -988,11 +890,7 @@ const rebuildLoadQueue = (centerPage) => {
     return
   }
 
-  const focusPage =
-    pendingRestorePage.value != null
-      ? clampPage(pendingRestorePage.value, totalPage.value)
-      : clampPage(centerPage, totalPage.value)
-
+  const focusPage = clampPage(centerPage, totalPage.value)
   // 懒加载窗口：确定本次允许进入加载队列的全局页号范围 [lo, hi]
   // 窗口大小默认 DEFAULT_SEGMENT_BLOCK_SIZE，但不会超出当前显示域
   // （有章节时是当前章，无章节时是全本）。
@@ -1081,10 +979,9 @@ const processLoadQueue = () => {
   })
   const maxConcurrent = isRestoreBootstrap.value
     ? Math.max(2, Math.min(adaptiveMaxConcurrent, 4))
-    : pendingRestorePage.value != null
-      ? Math.max(3, Math.min(adaptiveMaxConcurrent, 6))
-      : adaptiveMaxConcurrent
+    : adaptiveMaxConcurrent
 
+  const session = imageSession
   while (loadQueue.value.length > 0 && loadingPages.value.size < maxConcurrent) {
     const pageNum = loadQueue.value.shift()
     if (loadedPages.value.has(pageNum) || loadingPages.value.has(pageNum)) {
@@ -1097,12 +994,14 @@ const processLoadQueue = () => {
     const imageUrl = buildImageUrl(comicId.value, pageNum)
 
     img.onload = () => {
+      if (session !== imageSession) return
       loadedPages.value.add(pageNum)
       loadingPages.value.delete(pageNum)
       queueProcessNextTick()
     }
 
     img.onerror = () => {
+      if (session !== imageSession) return
       loadingPages.value.delete(pageNum)
       queueProcessNextTick()
     }
@@ -1128,25 +1027,12 @@ const getImageSrc = (pageNum) => {
   return images.value[safePage - 1] || ''
 }
 
-const getLoadFocusPage = () => {
-  if (totalPage.value <= 0) return 1
-  const focus = pendingRestorePage.value != null ? pendingRestorePage.value : currentPage.value
-  return clampPage(focus, totalPage.value)
-}
-
 const getImageLoading = (pageNum) => {
   const safePage = clampPage(pageNum, totalPage.value)
-  const focusPage = getLoadFocusPage()
+  const focusPage = currentPage.value
   const eagerStart = Math.max(1, focusPage - 1)
   const eagerEnd = Math.min(totalPage.value, focusPage + 4)
   return safePage >= eagerStart && safePage <= eagerEnd ? 'eager' : 'lazy'
-}
-
-const clearRestoreRetry = () => {
-  if (restoreRetryTimer) {
-    clearTimeout(restoreRetryTimer)
-    restoreRetryTimer = null
-  }
 }
 
 const clearRestoreBootstrap = () => {
@@ -1163,80 +1049,10 @@ const startRestoreBootstrap = (duration = 2200) => {
   restoreBootstrapTimer = setTimeout(() => {
     isRestoreBootstrap.value = false
     restoreBootstrapTimer = null
-    if (pendingRestorePage.value != null) {
-      restoreRetryCount = 0
-      clearRestoreRetry()
-      void tryRestorePendingPage(restoreSessionToken)
-    }
     if (totalPage.value > 0) {
       preloadImages(clampPage(currentPage.value, totalPage.value))
     }
   }, duration)
-}
-
-const scheduleRestoreRetry = (delay, restoreSession = restoreSessionToken) => {
-  if (restoreSession !== restoreSessionToken) return
-  if (pendingRestorePage.value == null) return
-
-  restoreRetryCount += 1
-  if (restoreRetryCount >= 90) {
-    pendingRestorePage.value = null
-    clearRestoreRetry()
-    return
-  }
-  const nextDelay =
-    typeof delay === 'number' && delay >= 0
-      ? delay
-      : Math.min(1200, 120 + restoreRetryCount * 45)
-
-  clearRestoreRetry()
-  restoreRetryTimer = setTimeout(() => {
-    void tryRestorePendingPage(restoreSession)
-  }, nextDelay)
-}
-
-const tryRestorePendingPage = async (restoreSession = restoreSessionToken) => {
-  if (restoreSession !== restoreSessionToken) return
-  if (pendingRestorePage.value == null || totalPage.value <= 0) return
-
-  const targetPage = clampPage(pendingRestorePage.value, totalPage.value)
-  await nextTick()
-  await nextAnimationFrame()
-  if (restoreSession !== restoreSessionToken) return
-
-  const containerBeforeJump = activeContainer.value
-  if (!containerBeforeJump) {
-    scheduleRestoreRetry(120, restoreSession)
-    return
-  }
-
-  await jumpToPage(targetPage, false, { reason: 'restore' })
-  if (restoreSession !== restoreSessionToken) return
-
-  const container = activeContainer.value
-  if (container && isScrollAlignedWithPage(container, targetPage)) {
-    if (shouldHoldRestoreLock(targetPage)) {
-      scheduleRestoreRetry(120, restoreSession)
-      return
-    }
-    pendingRestorePage.value = null
-    restoreRetryCount = 0
-    clearRestoreRetry()
-    return
-  }
-
-  scheduleRestoreRetry(undefined, restoreSession)
-}
-
-const handlePageImageLoad = (pageNum) => {
-  const pendingPage = pendingRestorePage.value
-  if (pendingPage == null) return
-
-  if (pageNum <= pendingPage + 1) {
-    restoreRetryCount = 0
-    clearRestoreRetry()
-    void tryRestorePendingPage(restoreSessionToken)
-  }
 }
 
 const fetchImagesWithSoftRefPasswordFallback = async () => {
@@ -1286,12 +1102,9 @@ const loadImages = async () => {
   invalidateScrollObservation()
   lastObservedScrollPosition = 0
   lastSinglePageDirection = 0
-  pendingRestorePage.value = null
   isRestoreBootstrap.value = false
-  restoreRetryCount = 0
-  clearRestoreRetry()
   clearRestoreBootstrap()
-  const restoreSession = nextRestoreSessionToken()
+  imageSession += 1
   loadedPages.value = new Set()
   loadingPages.value = new Set()
   loadQueue.value = []
@@ -1318,11 +1131,6 @@ const loadImages = async () => {
         currentPage.value = initialPage
         sliderPage.value = initialPage
         lastCommittedPage.value = initialPage
-        if (hasExplicitPage) {
-          pendingRestorePage.value = initialPage
-          startRestoreBootstrap()
-          preloadImages(initialPage)
-        }
       } else {
         throw new Error(response?.msg || '获取漫画详情失败')
       }
@@ -1364,27 +1172,12 @@ const loadImages = async () => {
       lastCommittedPage.value = initialPage
       lastSavedPage.value = initialPage
 
-      if (hasExplicitPage) {
-        // 有明确 ?page=N 参数：等待目标页图片加载后再跳转
-        // 保留 pendingRestorePage，由 handlePageImageLoad 在图片加载完成后
-        // 触发 tryRestorePendingPage，避免图片未加载时页宽为 0 导致 scroll 被钳位
-        pendingRestorePage.value = initialPage
-        restoreRetryCount = 0
-        clearRestoreRetry()
-        startRestoreBootstrap()
-        preloadImages(initialPage)
-      } else {
-        // 无明确参数：使用恢复机制回到上次阅读位置
-        pendingRestorePage.value = initialPage
-        restoreRetryCount = 0
-        clearRestoreRetry()
-        startRestoreBootstrap()
-        preloadImages(initialPage)
-        await nextTick()
-        await nextAnimationFrame()
-        void tryRestorePendingPage(restoreSession)
-      }
+      startRestoreBootstrap()
+      preloadImages(initialPage)
     }
+    loading.value = false
+    await nextTick()
+    await jumpToPage(currentPage.value, false)
   } catch (err) {
     error.value = true
     console.error('加载图片失败:', err)
@@ -1393,33 +1186,23 @@ const loadImages = async () => {
   }
 }
 
-const jumpToPage = async (page, smooth = true, options = {}) => {
+const jumpToPage = async (page, smooth = true) => {
   if (totalPage.value <= 0) return
-  const reason = options.reason || 'navigation'
   const targetPage = clampPage(page, totalPage.value)
   const behavior = smooth ? 'smooth' : 'auto'
 
-  if (reason !== 'restore' && pendingRestorePage.value != null) {
-    pendingRestorePage.value = null
-    restoreRetryCount = 0
-    clearRestoreRetry()
-    nextRestoreSessionToken()
-  }
+  clearPanInertia()
   invalidateScrollObservation()
   commitReadingPage(targetPage, !smooth)
 
-  if (!activeContainer.value) {
-    await nextTick()
-    await nextAnimationFrame()
-  }
-
   const container = activeContainer.value
   if (container) {
-    const preferredOffset = getPageScrollOffset(container, targetPage)
-    const fallbackOffset = (targetPage - 1) * getViewportExtent(container)
-    const hasPreferredElement = Boolean(getPageElementByNumber(container, targetPage))
-    const scrollPosition =
-      hasPreferredElement ? preferredOffset : fallbackOffset
+    const scrollPosition = getPageScrollOffset(container, targetPage)
+    if (zoomLevel.value > 1 && !isZoomMode.value) {
+      const pan = pageMode.value === 'left_right' ? panX : panY
+      pan.value = getContainerScrollPosition(container) - scrollPosition * zoomLevel.value
+      return
+    }
     const shouldAnimateSinglePage = smooth && isSinglePageBrowsing.value && zoomLevel.value <= 1
     const programmaticGuardDuration = smooth
       ? shouldAnimateSinglePage
@@ -1435,6 +1218,7 @@ const jumpToPage = async (page, smooth = true, options = {}) => {
     } else {
       clearProgrammaticScrollAnimation()
       scrollToPosition(container, scrollPosition, behavior)
+      if (!smooth) rememberAlignment(container)
     }
   }
 }
@@ -1445,7 +1229,7 @@ const prevPage = () => {
   const chapter = activeChapter.value
   const lowerBound = chapter ? chapter.start_page : 1
   const targetPage = Math.max(lowerBound, current - 1)
-  void jumpToPage(targetPage, true, { reason: 'step' })
+  void jumpToPage(targetPage, true)
 }
 
 const nextPage = () => {
@@ -1454,7 +1238,7 @@ const nextPage = () => {
   const chapter = activeChapter.value
   const upperBound = chapter ? chapter.end_page : totalPage.value
   const targetPage = Math.min(upperBound, current + 1)
-  void jumpToPage(targetPage, true, { reason: 'step' })
+  void jumpToPage(targetPage, true)
 }
 
 // 显示域页号（有章节时是章内页号）→ 全局页号
@@ -1474,24 +1258,17 @@ const switchChapter = async (index) => {
   activeChapterIndex.value = index
   const targetChapter = activeChapter.value
   const targetPage = targetChapter ? targetChapter.start_page : 1
-  // 复用上游恢复机制：等目标页图片加载后精确对齐，避免懒加载下高度为 0 导致跳错
-  const restoreSession = nextRestoreSessionToken()
-  pendingRestorePage.value = targetPage
-  restoreRetryCount = 0
-  clearRestoreRetry()
   clearRestoreBootstrap()
   writeDisplayedPage(targetPage)
-  preloadImages(targetPage)
   await nextTick()
-  await nextAnimationFrame()
-  void tryRestorePendingPage(restoreSession)
+  await jumpToPage(targetPage, false)
 }
 
 const handleSliderChange = () => {
   const page = parseInt(sliderPage.value, 10)
   if (page >= 1 && page <= displayTotalPage.value) {
     // slider 存的是显示域页号，转回全局页号再跳转
-    void jumpToPage(toGlobalPage(page), false, { reason: 'slider' })
+    void jumpToPage(toGlobalPage(page), false)
   }
 }
 
@@ -1500,13 +1277,12 @@ const updatePageFromScroll = () => {
   if (!container || totalPage.value <= 0) return
   const observationToken = nextScrollObservation()
 
-  if (pendingRestorePage.value != null) {
-    const lockedPage = clampPage(pendingRestorePage.value, totalPage.value)
-    writeDisplayedPage(lockedPage)
-    return
-  }
+  if (!isSinglePageBrowsing.value && isAligned(container)) return
 
   const estimatedPage = estimatePageFromScroll(container)
+  if (estimatedPage !== currentPage.value && !loadedPages.value.has(estimatedPage) && !isThirdPartyMode.value) {
+    preloadImages(estimatedPage)
+  }
   writeDisplayedPage(estimatedPage)
 
   scheduleScrollCommit(observationToken)
@@ -1609,18 +1385,13 @@ const toggleMenuVisibility = () => {
 const togglePageMode = async () => {
   if (totalPage.value <= 0) return
   const anchorPage = clampPage(currentPage.value, totalPage.value)
-  const restoreSession = nextRestoreSessionToken()
-  pendingRestorePage.value = anchorPage
-  restoreRetryCount = 0
-  clearRestoreRetry()
   pageMode.value = pageMode.value === 'left_right' ? 'up_down' : 'left_right'
   configStore.setPageMode(pageMode.value)
   writeDisplayedPage(anchorPage)
   preloadImages(anchorPage)
 
   await nextTick()
-  await nextAnimationFrame()
-  await tryRestorePendingPage(restoreSession)
+  await jumpToPage(anchorPage, false)
 }
 
 const enterZoomMode = () => {
@@ -2006,7 +1777,7 @@ const alignToCurrentPageAfterViewportChange = () => {
   resizeAlignTimer = setTimeout(async () => {
     if (totalPage.value <= 0) return
     const anchorPage = clampPage(currentPage.value, totalPage.value)
-    await jumpToPage(anchorPage, false, { reason: 'viewport-align' })
+    await jumpToPage(anchorPage, false)
   }, 140)
 }
 
@@ -2181,11 +1952,11 @@ const handleKeydown = (event) => {
       break
     case 'Home':
       event.preventDefault()
-      void jumpToPage(1, false, { reason: 'keyboard' })
+      void jumpToPage(1, false)
       break
     case 'End':
       event.preventDefault()
-      void jumpToPage(totalPage.value, false, { reason: 'keyboard' })
+      void jumpToPage(totalPage.value, false)
       break
     case 'm':
     case 'M':
@@ -2276,7 +2047,8 @@ onUnmounted(() => {
   if (resizeAlignTimer) {
     clearTimeout(resizeAlignTimer)
   }
-  clearRestoreRetry()
+  imageSession += 1
+  loadQueue.value = []
   clearRestoreBootstrap()
   clearPanInertia()
   if (scrollRafId && Boolean(getWindow())) {
@@ -2376,7 +2148,19 @@ onUnmounted(() => {
   height: 100%;
 }
 
+/* Keep an addressable slot until the image can take its natural size. */
+.left-right-mode:not(.single-page-mode) .page:not([data-ready]) {
+  width: 100vw;
+  overflow: hidden;
+}
+
+.up-down-mode:not(.single-page-mode) .up-down-page:not([data-ready]) {
+  height: var(--reader-vh, 100dvh);
+  overflow: hidden;
+}
+
 .page-track {
+  overflow-anchor: none;
   will-change: transform;
 }
 

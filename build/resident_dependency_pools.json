@@ -3,6 +3,7 @@
   "description": "Platform runtime dependencies available to hot-pluggable extensions.",
   "pools": {
     "external": [
+      "requests>=2.31.0",
       "commonx>=0.6.38",
       "curl-cffi>=0.6.0",
       "cffi>=1.15.0",

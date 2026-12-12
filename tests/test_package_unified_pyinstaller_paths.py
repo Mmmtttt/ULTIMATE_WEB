@@ -67,6 +67,7 @@ def test_resident_dependency_pool_is_available_without_plugin_sources():
     requirements = package_unified.load_resident_dependency_requirements({}, "android")
 
     assert "pycryptodome>=3.20.0" in external_requirements
+    assert "requests>=2.31.0" in external_requirements
     assert "commonx>=0.6.38" in requirements
     assert "curl-cffi==0.16.3" in requirements
     assert "chaquopy-libffi>=3.3" in requirements
@@ -452,6 +453,10 @@ def test_write_external_plugin_dependency_scripts_are_idempotent_and_fail_fast()
 
         package_unified.write_external_plugin_dependency_scripts(temp_dir, [plugin_root])
 
+        dependency_manifest = json.loads(
+            (temp_dir / package_unified.get_plugin_dependency_manifest_relative_path()).read_text(encoding="utf-8")
+        )
+
         ps1_text = (temp_dir / "install_plugin_deps.ps1").read_text(encoding="utf-8")
         sh_text = (temp_dir / "install_plugin_deps.sh").read_text(encoding="utf-8")
 
@@ -464,6 +469,7 @@ def test_write_external_plugin_dependency_scripts_are_idempotent_and_fail_fast()
         assert "$LASTEXITCODE" in ps1_text
         assert "python version mismatch" in ps1_text
         assert "python version mismatch" in sh_text
+        assert "requests" in dependency_manifest["requirement_names"]
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
