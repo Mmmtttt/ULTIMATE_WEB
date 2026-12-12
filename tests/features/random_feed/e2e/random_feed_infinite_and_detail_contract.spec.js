@@ -90,6 +90,59 @@ test("random feed supports refresh, infinite loading, and button-only detail nav
     .toBeGreaterThan(beforeCount);
 });
 
+test.describe("mobile random feed", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  for (const mode of ["comic", "video"]) {
+    test(`${mode} snaps within the viewport and keeps the tapped image visible`, async ({ page }) => {
+      await setInitialMode(page, mode);
+      await openRandomFeed(page);
+      const scroller = page.getByTestId("random-feed-scroller");
+      const controls = page.getByTestId("random-feed-detail");
+      const expectCard = async (index) => {
+        await expect.poll(() => scroller.evaluate((node, i) => {
+          const rect = node.getBoundingClientRect();
+          const card = node.querySelectorAll(".feed-card")[i].getBoundingClientRect();
+          return window.scrollY === 0 && rect.top >= 0 && rect.bottom <= innerHeight + 1 &&
+            node.scrollHeight > node.clientHeight && Math.abs(card.top - rect.top) < 2 &&
+            Math.abs(card.height - rect.height) < 1;
+        }, index)).toBe(true);
+      };
+
+      await expectCard(0);
+      const cdp = await page.context().newCDPSession(page);
+      const swipe = async (holdBeforeRelease) => {
+        for (const y of [680, 560, 440, 320, 200, 120]) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: y === 680 ? "touchStart" : "touchMove",
+            touchPoints: [{ x: 190, y }],
+          });
+        }
+        // 模拟手指停稳再抬起，避免随后的轻触被浏览器当作打断惯性滚动。
+        if (holdBeforeRelease) await page.waitForTimeout(160);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      await swipe(true);
+      await expectCard(1);
+      const image = page.getByTestId("random-feed-card").nth(1).locator("img");
+      await expect.poll(() => image.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+      await page.touchscreen.tap(190, 370);
+      await expect(controls).toBeVisible();
+      await expect(page.locator(".feed-status")).toContainText("第 2 项");
+      await expectCard(1);
+      await page.setViewportSize({ width: 844, height: 390 });
+      await expectCard(1);
+      await page.touchscreen.tap(420, 190);
+      await expect(controls).toBeHidden();
+      await expectCard(1);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expectCard(1);
+      await swipe(false);
+      await expectCard(2);
+    });
+  }
+});
+
 test("random feed supports video mode and detail jump by button", async ({ page }) => {
   await setInitialMode(page, "comic");
   await openRandomFeed(page);

@@ -738,6 +738,13 @@ async function loadTeleDriveNavState() {
     flex: 1;
   }
 
+  /* 竖向 flex 布局中固定随机流的视口，让卡片只在内部滚动。 */
+  .main-content.random-feed-immersive {
+    flex: none;
+    min-height: 0;
+    height: 100dvh;
+  }
+
   /* 手机端切页：淡入 + 轻微上浮。不做横向位移——横向超出会让移动端重算布局
      视口（整页缩放再弹回），底部导航栏就会跳一下。 */
   .main-content .slide-left-enter-active {

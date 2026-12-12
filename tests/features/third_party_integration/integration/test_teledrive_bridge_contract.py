@@ -400,6 +400,59 @@ def test_teledrive_file_proxy_bridge_error_uses_http_status(teledrive_client, mo
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("request_method", ["GET", "HEAD"])
+def test_teledrive_comic_image_streams_remote_page(teledrive_client, monkeypatch, request_method):
+    from application.teledrive_app_service import TeleDriveAppService
+
+    client = teledrive_client["client"]
+    comic_api = teledrive_client["comic_api"]
+    comic_id = "TD-COMIC-folder-1"
+    image_bytes = _png_bytes("red")
+    fake_response = _FakeResponse(
+        chunks=[image_bytes[:16], b"", image_bytes[16:]],
+        status_code=200,
+        headers={"Content-Type": "image/png", "X-Ignored": "1"},
+    )
+
+    class FakeService:
+        STREAM_RESPONSE_HEADERS = TeleDriveAppService.STREAM_RESPONSE_HEADERS
+        filter_headers = staticmethod(TeleDriveAppService.filter_headers)
+
+        def get_teledrive_comic_pages(self, requested_id, *, include_recommendation):
+            assert requested_id == comic_id
+            assert include_recommendation is False
+            return [{"file_id": "page-1", "name": "001.png"}]
+
+        def proxy_teledrive_comic_page(self, requested_id, page_num, *, method, incoming_headers):
+            assert requested_id == comic_id
+            assert page_num == 1
+            assert method == request_method
+            assert incoming_headers["Accept"] == "image/png"
+            return fake_response
+
+        def close_response(self, response):
+            response.close()
+
+    monkeypatch.setattr(comic_api, "get_teledrive_app_service", FakeService)
+
+    with client.open(
+        "/api/v1/comic/image",
+        method=request_method,
+        query_string={"comic_id": comic_id, "page_num": 1},
+        headers={"Accept": "image/png"},
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["Content-Type"] == "image/png"
+        assert "X-Ignored" not in response.headers
+        if request_method == "HEAD":
+            assert fake_response.closed is True
+            assert response.data == b""
+        else:
+            assert response.data == image_bytes
+            assert fake_response.closed is True
+
+
+@pytest.mark.integration
 def test_teledrive_recommendation_cache_routes_stream_remote_pages(teledrive_client, monkeypatch):
     client = teledrive_client["client"]
     import api.v1.recommendation as recommendation_api

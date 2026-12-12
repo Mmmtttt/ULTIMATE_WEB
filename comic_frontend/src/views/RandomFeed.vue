@@ -1,5 +1,5 @@
 <template>
-  <div class="random-feed-page" :style="pageStyle">
+  <div class="random-feed-page">
     <section v-show="controlsVisible" class="feed-toolbar">
       <div class="feed-title-group">
         <h1 class="feed-title">{{ isVideoMode ? '视频随机流' : '漫画随机流' }}</h1>
@@ -111,7 +111,6 @@ import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { showFailToast } from 'vant'
 import { imageApi } from '@/api'
 import { useModeStore, useRandomFeedStore } from '@/stores'
-import { updateViewportHeightCssVar } from '@/composables/readerShared'
 import { addDocumentListener, addWindowListener, removeDocumentListener, removeWindowListener } from '@/runtime/browser'
 import { toBackendUrl } from '@/utils/url'
 
@@ -130,13 +129,13 @@ const refreshing = ref(false)
 const loadingTailPromise = ref(null)
 const controlsVisible = ref(false)
 const controlIndex = ref(0)
-const scrollerHeight = ref(0)
 const restoringViewState = ref(false)
 const suppressScrollSync = ref(false)
 const navigatingAway = ref(false)
 const layoutAnchorIndex = ref(null)
 const preloadCache = new Set()
 let releaseScrollSyncRaf = 0
+let touchSnapTimer = null
 
 const zoomState = reactive({
   scale: 1,
@@ -160,12 +159,6 @@ const loadingMore = computed(() => modeState.value.loadingMore)
 const errorText = computed(() => modeState.value.error || '')
 const currentItem = computed(() => items.value[activeIndex.value] || null)
 const controlItem = computed(() => items.value[controlIndex.value] || currentItem.value || null)
-const pageStyle = computed(() => {
-  if (!scrollerHeight.value) return {}
-  return {
-    '--feed-card-height': `${scrollerHeight.value}px`
-  }
-})
 
 function resetZoom() {
   zoomState.scale = 1
@@ -303,7 +296,6 @@ function saveViewState() {
       activeIndex: activeIndex.value,
       controlIndex: controlIndex.value,
       controlsVisible: controlsVisible.value,
-      scrollTop: Number(scroller.scrollTop) || 0,
       updatedAt: Date.now()
     }
     window.sessionStorage.setItem(VIEW_STATE_KEY, JSON.stringify(payload))
@@ -329,18 +321,8 @@ async function applyStoredViewState() {
   controlsVisible.value = Boolean(state.controlsVisible)
 
   await nextTick()
-  updateScrollerHeight()
-  await nextTick()
-
-  const scroller = feedScroller.value
-  if (!scroller) return true
-  const storedScrollTop = Number(state.scrollTop)
-  const targetTop = Number.isFinite(storedScrollTop) && storedScrollTop >= 0
-    ? storedScrollTop
-    : nextActive * getCardHeight()
-  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-  scroller.scrollTop = Math.min(maxTop, Math.max(0, targetTop))
-  updateActiveIndexByScroll()
+  // 工具栏、地址栏或屏幕方向可能已变，按条目而不是旧像素位置恢复。
+  alignScrollerToIndex(nextActive)
   return true
 }
 
@@ -378,7 +360,7 @@ function getImageStyle(index) {
 function getCardHeight() {
   const scroller = feedScroller.value
   if (!scroller) return 0
-  return Math.max(1, scroller.clientHeight)
+  return Math.max(1, scroller.getBoundingClientRect().height)
 }
 
 function alignScrollerToIndex(index) {
@@ -496,6 +478,7 @@ function goToDetail(item = currentItem.value) {
 function handleScroll() {
   if (navigatingAway.value) return
   if (suppressScrollSync.value) return
+  if (touchSnapTimer !== null) scheduleTouchSnap()
   updateActiveIndexByScroll()
   saveViewState()
 }
@@ -576,6 +559,7 @@ function getTouchDistance(touchA, touchB) {
 }
 
 function handleTouchStart(event, index) {
+  cancelTouchSnap()
   if (index !== activeIndex.value) return
   if (event.touches.length === 2) {
     zoomState.pinchDistance = getTouchDistance(event.touches[0], event.touches[1])
@@ -617,38 +601,42 @@ function handleTouchMove(event, index) {
   }
 }
 
-function handleTouchEnd() {
+function cancelTouchSnap() {
+  clearTimeout(touchSnapTimer)
+  touchSnapTimer = null
+}
+
+// 部分快速滑动在松手后没有完成原生吸附。等惯性滚动停止再校正。
+function scheduleTouchSnap() {
+  cancelTouchSnap()
+  touchSnapTimer = setTimeout(() => {
+    touchSnapTimer = null
+    if (navigatingAway.value || suppressScrollSync.value || zoomState.scale > 1) return
+    updateActiveIndexByScroll()
+    alignScrollerToIndex(activeIndex.value)
+  }, 180)
+}
+
+function handleTouchEnd(event) {
   if (zoomState.scale <= 1) {
     resetZoom()
+    if (!event.touches.length) scheduleTouchSnap()
     return
   }
   zoomState.touchDragging = false
   zoomState.pinchDistance = 0
 }
 
-function handleResize() {
+async function handleResize() {
+  if (navigatingAway.value) return
   const anchorIndex = clampIndex(activeIndex.value)
   suppressScrollSync.value = true
-  updateViewportHeightCssVar('--reader-vh')
-  updateScrollerHeight()
+  await nextTick()
+  if (zoomState.scale > 1) applyPan(zoomState.x, zoomState.y)
   activeIndex.value = anchorIndex
   controlIndex.value = anchorIndex
   alignScrollerToIndex(anchorIndex)
   scheduleReleaseScrollSync()
-}
-
-function updateScrollerHeight() {
-  const scroller = feedScroller.value
-  if (!scroller || typeof window === 'undefined') return
-
-  const rect = scroller.getBoundingClientRect()
-  const nextHeight = Math.max(1, rect.height)
-  if (!Number.isFinite(nextHeight)) return
-  if (Math.abs(nextHeight - scrollerHeight.value) < 0.5) return
-  scrollerHeight.value = nextHeight
-  if (zoomState.scale > 1) {
-    applyPan(zoomState.x, zoomState.y, zoomState.scale)
-  }
 }
 
 watch(modeKey, async () => {
@@ -664,7 +652,6 @@ watch(modeKey, async () => {
   if (feedScroller.value && !shouldRestore) {
     feedScroller.value.scrollTop = 0
   }
-  updateScrollerHeight()
   if (shouldRestore) {
     await applyStoredViewState()
   }
@@ -704,14 +691,12 @@ watch(
 )
 
 onMounted(async () => {
-  updateViewportHeightCssVar('--reader-vh')
   addWindowListener('resize', handleResize)
   addDocumentListener('mousemove', onMouseMove)
   addDocumentListener('mouseup', stopMouseDrag)
   restoringViewState.value = true
   await ensureRandomData()
   await nextTick()
-  updateScrollerHeight()
   if (hasStoredViewStateForMode(modeKey.value)) {
     await applyStoredViewState()
   }
@@ -719,11 +704,13 @@ onMounted(async () => {
 })
 
 onBeforeRouteLeave(() => {
+  cancelTouchSnap()
   saveViewState()
   navigatingAway.value = true
 })
 
 onUnmounted(() => {
+  cancelTouchSnap()
   if (releaseScrollSyncRaf && typeof window !== 'undefined') {
     window.cancelAnimationFrame(releaseScrollSyncRaf)
     releaseScrollSyncRaf = 0
@@ -736,7 +723,6 @@ onUnmounted(() => {
 onActivated(async () => {
   navigatingAway.value = false
   await nextTick()
-  updateScrollerHeight()
   if (hasStoredViewStateForMode(modeKey.value)) {
     await applyStoredViewState()
   }
@@ -747,9 +733,8 @@ watch(
   () => controlsVisible.value,
   async () => {
     await nextTick()
-    updateScrollerHeight()
-    await nextTick()
     if (restoringViewState.value) return
+    if (zoomState.scale > 1) applyPan(zoomState.x, zoomState.y)
     const anchorIndex = clampIndex(layoutAnchorIndex.value ?? activeIndex.value)
     suppressScrollSync.value = true
     activeIndex.value = anchorIndex
@@ -830,9 +815,8 @@ watch(
 }
 
 .feed-scroller {
-  flex: 1;
+  flex: 1 1 0px;
   min-height: 0;
-  height: var(--feed-card-height, 100%);
   overflow-y: auto;
   overflow-anchor: none;
   scroll-snap-type: y mandatory;
@@ -841,7 +825,7 @@ watch(
 
 .feed-card {
   position: relative;
-  height: var(--feed-card-height, 100%);
+  height: 100%;
   min-height: 0;
   scroll-snap-align: start;
   border-radius: 0;
@@ -888,6 +872,7 @@ watch(
 
 .feed-overlay {
   position: absolute;
+  pointer-events: none;
   left: 0;
   right: 0;
   bottom: 0;
@@ -932,6 +917,7 @@ watch(
 }
 
 .detail-button {
+  pointer-events: auto;
   --van-button-primary-background: #1f6bff;
   --van-button-primary-border-color: #1f6bff;
 }
@@ -964,8 +950,8 @@ watch(
     justify-content: space-between;
   }
 
-  .feed-overlay {
-    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px) + 64px);
+  .feed-card {
+    scroll-snap-stop: always;
   }
 }
 </style>

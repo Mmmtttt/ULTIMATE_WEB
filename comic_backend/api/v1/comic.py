@@ -65,6 +65,26 @@ def _stream_teledrive_comic_page(comic_id: str, page_num: int):
         method=request.method,
         incoming_headers=request.headers,
     )
+    headers = service.filter_headers(upstream.headers, service.STREAM_RESPONSE_HEADERS)
+    status_code = int(getattr(upstream, "status_code", 200) or 200)
+    if request.method == "HEAD":
+        service.close_response(upstream)
+        return Response(status=status_code, headers=headers)
+
+    def generate():
+        try:
+            for chunk in upstream.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    yield chunk
+        finally:
+            service.close_response(upstream)
+
+    return Response(
+        stream_with_context(generate()),
+        status=status_code,
+        headers=headers,
+        direct_passthrough=True,
+    )
 
 
 def _find_comic_cover_request_profile(target_url: str):
@@ -138,26 +158,6 @@ def proxy_third_party_comic_cover():
         if upstream is not None:
             upstream.close()
         return Response("Comic cover request failed", status=502)
-    headers = service.filter_headers(upstream.headers, service.STREAM_RESPONSE_HEADERS)
-    status_code = int(getattr(upstream, "status_code", 200) or 200)
-    if request.method == "HEAD":
-        service.close_response(upstream)
-        return Response(status=status_code, headers=headers)
-
-    def generate():
-        try:
-            for chunk in upstream.iter_content(chunk_size=1024 * 256):
-                if chunk:
-                    yield chunk
-        finally:
-            service.close_response(upstream)
-
-    return Response(
-        stream_with_context(generate()),
-        status=status_code,
-        headers=headers,
-        direct_passthrough=True,
-    )
 
 
 def success_response(data=None, msg="成功"):
