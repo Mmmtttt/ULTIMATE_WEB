@@ -20,7 +20,7 @@ from application.list_query_support import (
     matches_keyword,
     normalize_page,
     normalize_page_size,
-    normalize_string_list,
+    filter_media_items,
 )
 from application.persisted_content_metadata import (
     build_persisted_annotation,
@@ -272,27 +272,10 @@ class RecommendationAppService:
             tags = self._tag_repo.get_all()
             tag_map = {t.id: t.name for t in tags}
 
-            include_tag_ids = set(normalize_string_list(include_tags))
-            exclude_tag_ids = set(normalize_string_list(exclude_tags))
-            author_set = set(normalize_string_list(authors))
-            list_id_set = set(normalize_string_list(list_ids))
-
-            recommendations = [r for r in recommendations if not r.is_deleted]
-
-            if min_score is not None:
-                recommendations = [r for r in recommendations if r.score is not None and r.score >= min_score]
-            if max_score is not None:
-                recommendations = [r for r in recommendations if r.score is not None and r.score <= max_score]
-            if include_tag_ids:
-                recommendations = [r for r in recommendations if include_tag_ids.issubset(set(r.tag_ids or []))]
-            if exclude_tag_ids:
-                recommendations = [r for r in recommendations if not exclude_tag_ids.intersection(set(r.tag_ids or []))]
-            if author_set:
-                recommendations = [r for r in recommendations if str(r.author or "").strip() in author_set]
-            if list_id_set:
-                recommendations = [r for r in recommendations if list_id_set.intersection(set(r.list_ids or []))]
-            if unread_only:
-                recommendations = [r for r in recommendations if normalize_total_page(r.current_page, default=1) == 1]
+            recommendations = filter_media_items(
+                recommendations, include_tags=include_tags, exclude_tags=exclude_tags, authors=authors,
+                list_ids=list_ids, min_score=min_score, max_score=max_score, unread_only=unread_only,
+            )
             if keyword:
                 recommendations = [r for r in recommendations if matches_keyword(r, keyword, tag_map=tag_map)]
 

@@ -262,30 +262,49 @@ def test_random_feed_item_metadata_and_preview_adjacent_pages():
     assert len(item["adjacent_pages"]) <= 20
 
 
-def test_clips_mode_allows_local_video_without_images(monkeypatch):
+def test_clips_mode_allows_local_video_without_images(monkeypatch, tmp_path):
     from application.random_feed_service import RandomFeedService
+    from domain.video import Video
 
     service = RandomFeedService()
-    monkeypatch.setattr(service._video_repo, "get_all", lambda: [
-        type("VideoStub", (), {
-            "is_deleted": False,
-            "id": "VIDEO_NO_COVER",
-            "title": "No cover",
-            "creator": "",
-            "score": 4,
-            "tag_ids": [],
-            "total_units": 1,
-            "current_unit": 1,
-            "cover_path_local": "",
-            "thumbnail_images_local": [],
-            "cover_path": "",
-            "thumbnail_images": [],
-            "list_ids": [],
-        })(),
-    ])
+    movie = tmp_path / "movie.mp4"
+    movie.write_bytes(b"local media")
+    local = Video(id="VIDEO_NO_COVER", display={"local_episodes": [
+        {"source_path": str(tmp_path / "missing.mp4")}, {"source_path": str(movie)}
+    ]})
+    remote = Video(id="REMOTE", local_video_path="https://example.invalid/movie.mp4")
+    monkeypatch.setattr(service._video_repo, "get_all", lambda: [local, remote])
     monkeypatch.setattr(service._video_recommendation_repo, "get_all", lambda: [])
 
     assert service._build_video_candidates() == []
+    def fail_preview():
+        raise AssertionError("clips must not scan preview records")
+
+    monkeypatch.setattr(service._video_recommendation_repo, "get_all", fail_preview)
+    monkeypatch.setattr(service, "_extract_video_local_images", lambda video: ["poster"] if video is remote else [])
     candidates = service._build_video_candidates(allow_clips=True)
     assert len(candidates) == 1
-    assert service._materialize_item(candidates[0], random.Random(1))["image_url"] == ""
+    item = service._materialize_item(candidates[0], random.Random(1))
+    assert item["content_id"] == "VIDEO_NO_COVER" and item["image_url"] == ""
+    assert item["clip_episode"] == 2
+
+
+def test_shared_filter_matches_actors_score_and_any_selected_list(monkeypatch):
+    from application.random_feed_service import RandomFeedService, FeedWorkCandidate
+
+    service = RandomFeedService()
+    candidates = [
+        FeedWorkCandidate("video", "local", "v1", "One", "A", 9, ["a", "b"], actors=["Actor"]),
+        FeedWorkCandidate("video", "local", "v2", "Two", "B", 6, ["a", "b"]),
+        FeedWorkCandidate("video", "preview", "v3", "Three", "B", 8, ["a", "b"]),
+    ]
+    monkeypatch.setattr(service, "_build_candidates", lambda *_: candidates)
+    monkeypatch.setattr(service, "_load_list_membership", lambda *_: {
+        ("local", "v1"): {"x"}, ("local", "v2"): {"y"}, ("preview", "v3"): {"y"}
+    })
+    session = service.create_session("video", filters={
+        "authors": ["Actor", "B"], "min_score": 8, "include_tag_ids": ["a", "b"], "list_ids": ["x", "y"]
+    })
+    assert session["available_authors"] == ["A", "Actor", "B"]
+    items = service.next_items(session["session_id"], 2)["items"]
+    assert {item["content_id"] for item in items} == {"v1", "v3"}

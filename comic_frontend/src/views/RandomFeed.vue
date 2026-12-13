@@ -1,11 +1,21 @@
 <template>
   <div class="random-feed-page">
+    <BookmarkWall v-if="wallVisited && !isVideoMode" v-show="wall" :active="wall">
+      <div class="feed-switch">
+        <button aria-pressed="false" @click="switchWall(false)">随机浏览</button>
+        <button aria-pressed="true">书签墙</button>
+      </div>
+    </BookmarkWall>
+    <div class="feed-view" :class="{ 'behind-wall': wall }" :inert="wall">
     <section v-show="controlsVisible || !items.length" class="feed-toolbar">
       <div v-if="isVideoMode" class="feed-switch">
         <button v-for="(label, i) in ['缩略图', '短片']" :key="label" :aria-pressed="clips === !!i"
           :disabled="refreshing" @click="clips !== !!i && handleRefresh({ ...filters, clips: !!i })">{{ label }}</button>
       </div>
-      <strong v-else>漫画随机流</strong>
+      <div v-else class="feed-switch">
+        <button aria-pressed="true">随机浏览</button>
+        <button aria-pressed="false" :disabled="refreshing" @click="switchWall(true)">书签墙</button>
+      </div>
       <div class="feed-toolbar-actions">
         <van-button size="small" round icon="filter-o" @click="panel = 'filter'">筛选</van-button>
         <van-button size="small" round icon="replay" data-testid="random-feed-refresh" :loading="refreshing"
@@ -14,8 +24,11 @@
           @click.stop="goToDetail(controlItem)">详情</van-button>
       </div>
     </section>
-    <FeedOptions v-if="panel" :panel="panel" :mode="modeKey" :filters="filters" :item="controlItem"
+    <FeedOptions v-if="panel" :panel="panel" :mode="modeKey" :filters="filters" :item="controlItem" :authors="modeState.authors"
       @close="panel = ''" @apply="handleRefresh" />
+
+    <van-action-sheet v-model:show="more" teleport="body" close-on-click-action cancel-text="取消"
+      :actions="[{ name: '不感兴趣', subname: '本次随机流不再推荐这部作品' }]" @select="hideWork(controlItem)" />
 
     <section v-show="controlsVisible" class="feed-status">
       <span v-if="currentItem">第 {{ activeIndex + 1 }} 项 / 无限序列</span>
@@ -70,16 +83,18 @@
           <h2 class="feed-item-title">{{ item.title || item.content_id }}</h2>
           <p class="feed-item-author">{{ item.author || '未知作者' }}</p>
           <div class="quick-actions">
-            <button v-if="!isVideoMode" :disabled="!hasPage(item, -1)" @click="stepPage(item, -1)" aria-label="上一页"><van-icon name="arrow-left" /></button>
-            <button v-if="!isVideoMode" :disabled="!hasPage(item, 1)" @click="stepPage(item, 1)" aria-label="下一页"><van-icon name="arrow" /></button>
-            <button @click="favorite(item)" :disabled="favoriteBusy" :class="{ starred: item.is_favorite }">
+            <FeedBookmarkToggle v-if="!wall && !navigatingAway && (!isVideoMode || (clips && item.clip))" :item="item" />
+            <button @click="favorite(item)" :disabled="favoriteBusy" :aria-pressed="!!item.is_favorite" :class="{ starred: item.is_favorite }">
               <van-icon :name="item.is_favorite ? 'star' : 'star-o'" />{{ item.is_favorite ? '已收藏' : '收藏' }}
             </button>
-            <button v-if="!isVideoMode || (clips && item.clip)" @click="bookmark(item)"><van-icon name="bookmark-o" />书签</button>
             <button @click="panel = 'list'"><van-icon name="plus" />清单</button>
-            <button aria-label="不感兴趣" title="不感兴趣" @click="hideWork(item)"><van-icon name="minus" /></button>
+            <button @click="more = true"><van-icon name="ellipsis" />更多</button>
           </div>
           <div class="feed-open">
+            <div v-if="!isVideoMode" class="page-steps">
+              <button :disabled="!hasPage(item, -1)" @click="stepPage(item, -1)" aria-label="上一页"><van-icon name="arrow-left" /></button>
+              <button :disabled="!hasPage(item, 1)" @click="stepPage(item, 1)" aria-label="下一页"><van-icon name="arrow" /></button>
+            </div>
             <van-button round size="small" data-testid="random-feed-card-detail" @click.stop="goToDetail(item)">查看详情</van-button>
             <van-button round size="small" type="primary" @click.stop="openWork(item)">
               {{ !isVideoMode ? '从此页阅读' : clips && item.clip ? '从这里播放' : '播放原片' }}
@@ -97,10 +112,11 @@
         <span>初始化随机序列…</span>
       </div>
       <div v-else-if="!items.length || errorText" class="tail-error">
-        {{ errorText || '没有符合条件的内容，请调整筛选' }}
+        {{ errorText || (clips ? '没有符合条件的本地正片，可切换至缩略图' : '没有符合条件的内容，请调整筛选') }}
         <button v-if="!items.length" @click="handleRefresh({ clips })">重置筛选</button>
       </div>
     </section>
+    </div>
   </div>
 </template>
 
@@ -110,7 +126,8 @@ import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { showFailToast, showToast } from 'vant'
 import FeedClip from '@/components/common/FeedClip.vue'
 import FeedOptions from '@/components/common/FeedOptions.vue'
-import { historyApi } from '@/api/history'
+import FeedBookmarkToggle from '@/components/common/FeedBookmarkToggle.vue'
+import BookmarkWall from '@/components/common/BookmarkWall.vue'
 import { listApi } from '@/api/list'
 import { imageApi } from '@/api'
 import { useModeStore, useRandomFeedStore } from '@/stores'
@@ -130,6 +147,9 @@ const feedScroller = ref(null)
 const activeIndex = ref(0)
 const refreshing = ref(false)
 const panel = ref('')
+const more = ref(false)
+const wall = ref(false)
+const wallVisited = ref(false)
 const favoriteBusy = ref(false)
 const controlsVisible = ref(false)
 const controlIndex = ref(0)
@@ -371,7 +391,7 @@ function getCardHeight() {
 
 function alignScrollerToIndex(index) {
   const scroller = feedScroller.value
-  if (!scroller || !items.value.length) return
+  if (wall.value || !scroller || !items.value.length) return
   const cardHeight = getCardHeight()
   if (!Number.isFinite(cardHeight) || cardHeight <= 0) return
   const targetTop = clampIndex(index) * cardHeight
@@ -398,6 +418,7 @@ function scheduleReleaseScrollSync() {
 }
 
 function updateActiveIndexByScroll() {
+  if (wall.value) return
   const scroller = feedScroller.value
   if (!scroller || !items.value.length) return
   const cardHeight = getCardHeight()
@@ -497,18 +518,12 @@ async function favorite(item) {
   finally { favoriteBusy.value = false }
 }
 
-async function bookmark(item) {
-  const clip = item.clip
-  if (isVideoMode.value && !clip) return
-  try {
-    const result = await historyApi.savePosition({
-      kind: 'bookmark', content_type: modeKey.value, source: item.source, content_id: item.content_id,
-      part: clip?.part || 0, position: clip ? Math.floor(clip.position) : item.page_num,
-      total: clip ? Math.ceil(clip.total) : item.total_pages
-    })
-    if (result.code !== 200) throw new Error(result.msg)
-    showToast('已保存到书签')
-  } catch (e) { showFailToast(e.message || '添加书签失败') }
+async function switchWall(show) {
+  cancelTouchSnap()
+  panel.value = ''
+  wallVisited.value = true
+  wall.value = show
+  if (!show) await handleResize()
 }
 
 function hideWork(item) {
@@ -546,7 +561,7 @@ function goToDetail(item = currentItem.value, query = {}) {
 }
 
 function handleScroll() {
-  if (navigatingAway.value) return
+  if (wall.value || navigatingAway.value) return
   if (suppressScrollSync.value) return
   if (touchSnapTimer !== null) scheduleTouchSnap()
   updateActiveIndexByScroll()
@@ -729,6 +744,9 @@ async function handleResize() {
 }
 
 watch(modeKey, async () => {
+  wall.value = false
+  wallVisited.value = false
+  more.value = false
   panel.value = ''
   const shouldRestore = hasStoredViewStateForMode(modeKey.value)
   restoringViewState.value = true
@@ -794,6 +812,8 @@ onMounted(async () => {
 })
 
 onBeforeRouteLeave(() => {
+  more.value = false
+  panel.value = ''
   cancelTouchSnap()
   saveViewState()
   navigatingAway.value = true
@@ -838,13 +858,22 @@ watch(
 </script>
 
 <style scoped>
-.random-feed-page {
+.random-feed-page { position:relative; }
+.random-feed-page, .feed-view {
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 0;
   overflow: hidden;
+}
+
+/* Keep the snap container at its original height when viewing the wall. */
+.feed-view.behind-wall {
+  position:absolute;
+  inset:0;
+  visibility:hidden;
+  pointer-events:none;
 }
 
 .feed-toolbar {
@@ -980,17 +1009,45 @@ watch(
   opacity: 0.9;
 }
 
-.quick-actions, .feed-open { display:flex; align-items:center; gap:8px; margin-top:10px; }
-.quick-actions { justify-content:space-between; }
-.quick-actions button, .feed-open .van-button { pointer-events:auto; }
-.quick-actions button {
-  display:flex; align-items:center; gap:4px; color:white; background:transparent;
-  border:0; cursor:pointer; padding:4px; min-height:36px; font-size:13px;
+.quick-actions, .feed-open, .page-steps {
+  display:flex; align-items:center; gap:8px; margin-top:10px;
 }
-.quick-actions .van-icon { font-size:19px; }
-.quick-actions .starred { color:#ffcf69; }
-.quick-actions button:disabled { opacity:0.4; }
-.feed-open .van-button { flex:1; min-height:36px; }
+.quick-actions { justify-content:space-between; }
+.quick-actions button, .page-steps button, .feed-open .van-button { pointer-events:auto; }
+.quick-actions button, .page-steps button {
+  display:flex; justify-content:center; align-items:center; gap:6px;
+  color:white; background:#ffffff12; border:1px solid #ffffff16; border-radius:22px;
+  cursor:pointer; padding:0 10px; min-height:38px; font-size:13px;
+}
+.quick-actions button { flex:1; }
+.quick-actions :deep(.van-icon), .page-steps i { font-size:19px; }
+.quick-actions .starred i { color:#ffcf69; }
+.quick-actions button:disabled, .page-steps button:disabled { opacity:0.45; }
+.page-steps { margin-top:0; gap:4px; }
+.page-steps button { min-width:38px; padding:0; }
+.feed-open .van-button { flex:1; min-height:38px; padding:0 6px; }
+@media (hover:hover) {
+  .quick-actions button:hover, .page-steps button:hover { background:#ffffff29; }
+}
+@media (max-width:760px) and (min-height:690px) {
+  .feed-overlay { padding:48px 14px 14px; background:linear-gradient(transparent,#07101ec9 45%,#07101ef2); }
+  .feed-item-title, .feed-item-author, .feed-meta-row { margin-right:60px; }
+  .quick-actions {
+    position:absolute; bottom:68px; right:8px; flex-direction:column; gap:6px;
+  }
+  .quick-actions button {
+    width:52px; min-height:56px; padding:4px 0; flex-direction:column; gap:3px;
+    border:0; border-radius:16px; font-size:11px; background:#0712228f;
+    text-shadow:0 1px 3px #0008; backdrop-filter:blur(8px);
+  }
+  .quick-actions :deep(.van-icon) { font-size:25px; }
+}
+@media (max-width:470px) {
+  .feed-toolbar { flex-wrap:nowrap; padding:7px 8px; }
+  .feed-toolbar-actions { gap:4px; }
+  .feed-toolbar-actions .van-button { padding:0 8px; }
+  .feed-switch button { padding:7px 8px; }
+}
 .feed-image { z-index:0; }
 .feed-image-shell :deep(video), .feed-image-shell :deep(.clip-tools), .feed-image-tap-hint { z-index:1; }
 .feed-overlay { z-index:2; }
@@ -1012,9 +1069,11 @@ watch(
 
 @media (max-width: 380px) {
   .feed-toolbar { padding:6px; }
-  .feed-toolbar-actions, .quick-actions { gap:2px; }
+  .feed-toolbar-actions { gap:2px; }
   .feed-switch button { padding:6px; }
-  .quick-actions button { font-size:12px; gap:2px; }
+  .feed-toolbar-actions .van-button { padding:0 6px; }
+  .feed-toolbar-actions :deep(.van-icon) { display:none; }
+  .quick-actions button { gap:2px; padding-inline:3px; white-space:nowrap; }
 }
 @media (max-height: 500px) {
   .feed-status, .feed-meta-row, .feed-item-author { display:none; }

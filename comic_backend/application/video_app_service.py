@@ -29,7 +29,7 @@ from application.list_query_support import (
     matches_keyword,
     normalize_page,
     normalize_page_size,
-    normalize_string_list,
+    filter_media_items,
 )
 from application.persisted_content_metadata import (
     build_persisted_annotation,
@@ -594,31 +594,10 @@ class VideoAppService(BaseContentAppService):
             tags = self._tag_repo.get_all()
             tag_map = {t.id: t.name for t in tags}
 
-            include_tag_ids = set(normalize_string_list(include_tags))
-            exclude_tag_ids = set(normalize_string_list(exclude_tags))
-            author_set = set(normalize_string_list(authors))
-            list_id_set = set(normalize_string_list(list_ids))
-
-            if not include_deleted:
-                videos = [v for v in videos if not v.is_deleted]
-
-            if min_score is not None:
-                videos = [v for v in videos if v.score is not None and v.score >= min_score]
-            if max_score is not None:
-                videos = [v for v in videos if v.score is not None and v.score <= max_score]
-            if include_tag_ids:
-                videos = [v for v in videos if include_tag_ids.issubset(set(v.tag_ids or []))]
-            if exclude_tag_ids:
-                videos = [v for v in videos if not exclude_tag_ids.intersection(set(v.tag_ids or []))]
-            if author_set:
-                videos = [
-                    v for v in videos
-                    if author_set.intersection(
-                        set(str(actor or "").strip() for actor in (v.actors or []) if str(actor or "").strip())
-                    ) or str(v.creator or "").strip() in author_set
-                ]
-            if list_id_set:
-                videos = [v for v in videos if list_id_set.intersection(set(v.list_ids or []))]
+            videos = filter_media_items(
+                videos, include_tags=include_tags, exclude_tags=exclude_tags, authors=authors,
+                list_ids=list_ids, min_score=min_score, max_score=max_score, include_deleted=include_deleted,
+            )
             if keyword:
                 videos = [v for v in videos if matches_keyword(v, keyword, tag_map=tag_map)]
             if sort_type:
@@ -2174,6 +2153,9 @@ class VideoAppService(BaseContentAppService):
 
     def resolve_local_video_file_path(self, video_id: str, episode_index: int = 0) -> Optional[str]:
         video = self._video_repo.get_by_id(str(video_id or "").strip())
+        return self.resolve_local_file_for_video(video, episode_index)
+
+    def resolve_local_file_for_video(self, video: Optional[Video], episode_index: int = 0) -> Optional[str]:
         if not video:
             return None
 

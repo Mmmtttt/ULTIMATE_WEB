@@ -17,8 +17,6 @@
 
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { videoApi } from '@/api/video'
-import { resolvePlayProviderGroups } from '@/utils/videoPlaybackModel'
 import { toBackendUrl } from '@/utils/url'
 
 const props = defineProps({ item: Object, imageStyle: Object })
@@ -29,8 +27,7 @@ const playing = ref(false)
 const muted = ref(true)
 const error = ref('')
 const state = ref({ ...props.item.clip })
-const request = new AbortController()
-let hls, timeout
+let timeout
 let disposed = false
 let seeking = false
 let resumeOnVisible = false
@@ -46,10 +43,7 @@ function fail() {
   clearTimeout(timeout)
   ready.value = false
   error.value = '片段不可用，可查看详情或上滑'
-  request.abort()
   player.value?.pause()
-  hls?.destroy()
-  hls = null
   emit('position', null)
 }
 
@@ -130,57 +124,20 @@ function visibility() {
   } else if (resumeOnVisible) play()
 }
 
-onMounted(async () => {
+onMounted(() => {
+  const { content_id, source, clip_episode } = props.item
+  if (source !== 'local' || !Number.isInteger(clip_episode) || clip_episode < 1) return fail()
+  state.value.part = clip_episode - 1
   document.addEventListener('visibilitychange', visibility)
   timeout = setTimeout(fail, 20000)
-  try {
-    const item = props.item
-    const getUrls = item.source === 'preview' ? videoApi.getRecommendationPlayUrls : videoApi.getPlayUrls
-    const result = await getUrls(item.content_id, {}, request.signal)
-    if (disposed || error.value) return
-    const { providerGroups, defaultProviderKey } = resolvePlayProviderGroups(result.data)
-    const groups = providerGroups.filter(g => g.available_sources.length)
-    const group = groups.find(g => g.key === defaultProviderKey) || groups[0]
-    if (!group) return fail()
-    const sources = group.available_sources
-    const episodic = group.selection_mode === 'episodes'
-    const source = episodic
-      ? sources.find(s => s.episode_index === state.value.part + 1) || sources[Math.floor(Math.random() * sources.length)]
-      : sources[0]
-    state.value.part = episodic ? source.episode_index - 1 : 0
-    const stream = source.streams[0]
-    let path = stream.proxy_url || stream.url
-    if (!path) return fail()
-    if (/^\/proxy(2\?|\/)/.test(path)) path = '/api/v1/video' + path
-    if (path.startsWith('/v1/')) path = '/api' + path
-    const url = toBackendUrl(path)
-    const el = player.value
-    el.muted = true
-    if (/m3u8|hls/i.test(stream.type + url) && !el.canPlayType('application/vnd.apple.mpegurl')) {
-      const { default: Hls } = await import('hls.js')
-      if (disposed || error.value) return
-      if (!Hls.isSupported()) return fail()
-      hls = new Hls({ maxBufferLength: 15, maxMaxBufferLength: 30, xhrSetup(xhr, requestUrl) {
-        if (new URL(requestUrl, location.href).origin !== new URL(toBackendUrl('/api/'), location.href).origin) return
-        xhr.withCredentials = true
-        const token = window.__ULTIMATE_NORMAL_AUTH_TOKEN
-        if (token) xhr.setRequestHeader('X-Ultimate-Normal-Token', token)
-      } })
-      hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) fail() })
-      hls.loadSource(url)
-      hls.attachMedia(el)
-    } else {
-      el.src = url
-    }
-  } catch { fail() }
+  player.value.muted = true
+  player.value.src = toBackendUrl(`/api/v1/video/local-stream/${encodeURIComponent(content_id)}?episode=${clip_episode}`)
 })
 
 onBeforeUnmount(() => {
   disposed = true
-  request.abort()
   clearTimeout(timeout)
   document.removeEventListener('visibilitychange', visibility)
-  hls?.destroy()
   const el = player.value
   el?.pause()
   el?.removeAttribute('src')

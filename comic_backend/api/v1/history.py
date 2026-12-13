@@ -65,6 +65,19 @@ def list_positions():
         return error_response(500, "服务器内部错误")
 
 
+@history_bp.route("/bookmark-wall", methods=["POST"])
+def list_bookmark_wall():
+    try:
+        payload = request.get_json(silent=True) or {}
+        result = position_service.list_bookmark_wall(payload)
+        if result.success:
+            return success_response(result.data)
+        return error_response(400, result.message)
+    except Exception as exc:
+        error_logger.error(f"读取漫画书签墙接口失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
 @history_bp.route("/positions", methods=["POST", "DELETE"])
 def mutate_position():
     try:

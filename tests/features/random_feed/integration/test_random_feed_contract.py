@@ -175,6 +175,43 @@ def test_random_feed_comic_includes_cached_preview_candidates(integration_runtim
 
 
 @pytest.mark.integration
+def test_clip_feed_only_serves_existing_local_episodes(integration_runtime, tmp_path, request):
+    base = integration_runtime["base_url"]
+    directory = tmp_path
+    videos_path = integration_runtime["meta_dir"] / "videos_database.json"
+    original = load_json(videos_path)
+    request.addfinalizer(lambda: save_json(videos_path, original))
+    (directory / "second.mp4").write_bytes(b"second-episode")
+    (directory / "empty.mp4").write_bytes(b"")
+    payload = load_json(videos_path)
+    payload["videos"].append({
+        "id": "VA990003", "title": "Local parts", "actors": ["Part actor"],
+        "display": {"local_episodes": [
+            {"source_path": str(directory / filename)}
+            for filename in ("missing.mp4", "second.mp4", "empty.mp4")
+        ]},
+    })
+    payload["total_videos"] = len(payload["videos"])
+    save_json(videos_path, payload)
+
+    session = requests.post(
+        f"{base}/api/v1/feed/session",
+        json={"mode": "video", "filters": {"clips": True, "authors": ["Part actor"]}}, timeout=5,
+    ).json()["data"]
+    assert session["candidate_count"] == 1
+    assert "Part actor" in session["available_authors"]
+    items = _fetch_items(base, session["session_id"], limit=6)
+    assert len(items) == 6
+    assert all((i["source"], i["content_id"], i["clip_episode"]) == ("local", "VA990003", 2) for i in items)
+    stream = requests.get(
+        f"{base}/api/v1/video/local-stream/{items[0]['content_id']}",
+        params={"episode": items[0]["clip_episode"]}, headers={"Range": "bytes=2-5"}, timeout=5,
+    )
+    assert stream.status_code == 206
+    assert stream.content == b"cond"
+
+
+@pytest.mark.integration
 def test_random_feed_video_includes_local_and_cached_preview_assets(integration_runtime):
     base_url = integration_runtime["base_url"]
     meta_dir = integration_runtime["meta_dir"]

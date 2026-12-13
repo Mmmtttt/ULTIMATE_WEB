@@ -3,6 +3,7 @@ from __future__ import annotations
 from flask import Blueprint, jsonify, make_response, request, send_file
 
 from application.cover_thumbnail_service import CoverThumbnailError, build_cover_thumbnail
+from application.bookmark_thumbnail import BookmarkThumbnailError, build_bookmark_thumbnail
 from core.constants import CACHE_MAX_AGE
 from infrastructure.persistence.catalog_index import CatalogIndex
 
@@ -52,3 +53,28 @@ def cover_thumbnail():
         return make_response(exc.message, exc.status_code)
     except Exception as exc:
         return make_response(f"thumbnail generation failed: {exc}", 500)
+
+
+@performance_bp.route("/bookmark-thumbnail", methods=["GET"])
+def bookmark_thumbnail():
+    source = str(request.args.get("source", "") or "").strip().lower()
+    content_id = str(request.args.get("content_id", "") or "").strip()
+    position = request.args.get("position", type=int)
+    if source not in {"local", "preview"} or not content_id or position is None or position < 1:
+        return make_response("invalid bookmark thumbnail parameters", 400)
+
+    try:
+        target_path, generated = build_bookmark_thumbnail(
+            source=source,
+            content_id=content_id,
+            position=position,
+            width=request.args.get("w", ""),
+        )
+        response = make_response(send_file(target_path, mimetype="image/jpeg"))
+        response.headers["Cache-Control"] = "private, no-cache"
+        response.headers["X-Bookmark-Thumbnail-Cache"] = "miss" if generated else "hit"
+        return response
+    except BookmarkThumbnailError as exc:
+        return make_response(exc.message, exc.status_code)
+    except Exception:
+        return make_response("bookmark thumbnail generation failed", 500)

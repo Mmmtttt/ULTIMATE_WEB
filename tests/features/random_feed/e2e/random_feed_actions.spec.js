@@ -19,13 +19,29 @@ test("comic feed filters, steps to the next page and opens the same page it book
   await page.goto("/random-feed");
   await openControls(page);
   await page.getByText("筛选", { exact: true }).click();
+  const panel = page.locator(".filter-panel");
+  await expect(panel.locator(".tab-btn")).toHaveText(["标签", "作者", "清单", "最低评分", "未读", "推荐偏好"]);
+  await panel.locator(".tag-item").first().click();
+  await panel.getByText("作者", { exact: true }).click();
+  await panel.locator(".author-item").first().click();
+  await panel.getByText("清单", { exact: true }).click();
+  await panel.locator(".list-item").first().click();
+  await panel.locator(".list-item").nth(1).click();
+  await panel.locator(".tab-btn", { hasText: "最低评分" }).click();
+  await panel.locator(".van-stepper__plus").click();
+  await panel.getByText("未读", { exact: true }).click();
+  await panel.locator(".van-switch").click();
+  await panel.getByText("推荐偏好", { exact: true }).click();
   await page.getByText("高分优先").click();
-  await page.locator(".feed-options .tags button").first().click();
   const refresh = page.waitForRequest("**/feed/session/refresh");
-  await page.getByText("应用筛选").click();
+  await panel.getByText("确定", { exact: true }).click();
   const filters = (await refresh).postDataJSON().filters;
   expect(filters.preference).toBe("score");
-  expect(filters.include_tags).toHaveLength(1);
+  expect(filters.include_tag_ids).toHaveLength(1);
+  expect(filters.authors).toHaveLength(1);
+  expect(filters.list_ids).toHaveLength(2);
+  expect(filters.min_score).toBe(0.5);
+  expect(filters.unread_only).toBe(1);
   await expect(page.locator(".feed-overlay")).toBeHidden();
   await openControls(page);
   await page.getByLabel("下一页").click();
@@ -38,6 +54,21 @@ test("comic feed filters, steps to the next page and opens the same page it book
   await expect(page).toHaveURL(/\/reader\/CA100001\?page=3$/);
   await page.goBack();
   await expect(page.locator(".feed-page")).toContainText("3");
+  const heart = page.locator(".bookmark-toggle");
+  await expect(heart).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "书签墙" }).click();
+  const card = page.locator(".wall-card").filter({ has: page.locator('img[src*="CA100001&position=3"]') });
+  await expect(card.locator("img.loaded")).toBeVisible();
+  await card.locator(".wall-picture").click();
+  await page.getByRole("button", { name: "从第 3 页阅读" }).click();
+  await expect(page).toHaveURL(/\/reader\/CA100001\?page=3$/);
+  await page.goBack();
+  await expect(card).toBeVisible();
+  await page.getByRole("button", { name: "随机浏览" }).click();
+  await heart.click();
+  await expect(heart).toHaveAttribute("aria-pressed", "false");
+  await page.getByRole("button", { name: "书签墙" }).click();
+  await expect(card).toHaveCount(0);
 });
 
 async function prepareVideo(page, seekable) {
@@ -59,6 +90,13 @@ async function prepareVideo(page, seekable) {
   }));
   await page.goto("/random-feed");
   await openControls(page);
+  const item = {
+    mode: "video", content_id: "VA900001", source: "local", clip_episode: 1,
+    image_url: "/static/cover/VA/900001.png", detail_route_name: "VideoDetail", detail_id: "VA900001"
+  };
+  await page.route("**/feed/items?**", route => route.fulfill({
+    json: { code: 200, data: { items: Array(6).fill(item) } },
+  }));
   await page.getByText("短片", { exact: true }).click();
 }
 
@@ -66,6 +104,7 @@ test("one active clip loops 30s and sends the current timestamp, not the start, 
   await prepareVideo(page, true);
   const clip = page.locator("video.clip.ready");
   await expect(clip).toHaveCount(1);
+  await expect(clip).toHaveAttribute("data-source", /\/video\/local-stream\/VA900001\?episode=1$/);
   const start = await clip.evaluate(el => el.currentTime);
   expect(start).toBeGreaterThan(0);
   await clip.evaluate(el => {
@@ -78,10 +117,22 @@ test("one active clip loops 30s and sends the current timestamp, not the start, 
     el.dispatchEvent(new Event("timeupdate"));
   });
   await openControls(page);
+  const heart = page.locator(".bookmark-toggle");
+  await heart.click();
+  await expect(heart).toHaveAttribute("aria-pressed", "true");
+  await clip.evaluate(el => {
+    el.currentTime += 5;
+    el.dispatchEvent(new Event("timeupdate"));
+  });
+  await expect(heart).toHaveAttribute("aria-pressed", "true");
+  const deletion = page.waitForRequest(r => r.method() === "DELETE" && r.url().includes("/history/positions"));
+  await heart.click();
+  expect((await deletion).postDataJSON()).toMatchObject({ position: start + 7, part: 0 });
+  await expect(heart).toHaveAttribute("aria-pressed", "false");
   await page.getByText("从这里播放").click();
-  await expect(page).toHaveURL(new RegExp("play=1&t=" + (start + 7) + "&part=0"));
+  await expect(page).toHaveURL(new RegExp("play=1&t=" + (start + 12) + "&part=0"));
   await expect(page.locator("video.clip")).toHaveCount(0);
-  await expect.poll(() => page.locator("video.video-element").first().evaluate(el => el.currentTime)).toBe(start + 7);
+  await expect.poll(() => page.locator("video.video-element").first().evaluate(el => el.currentTime)).toBe(start + 12);
 });
 
 test("a non-seekable source never reports a false clip and allows switching back", async ({ page }) => {

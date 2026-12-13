@@ -13,6 +13,7 @@ from application.content_sorting import (
     sort_content_items,
 )
 from application.list_query_support import (
+    filter_media_items,
     build_paginated_payload,
     extract_available_authors,
     matches_keyword,
@@ -3131,38 +3132,12 @@ def get_video_recommendation_list():
         db_data = document_repo.read_document()
         videos = db_data.get('video_recommendations', [])
 
-        filtered_videos = []
-        for video in videos:
-            if video.get('is_deleted'):
-                continue
-            if min_score is not None and (video.get('score') or 0) < min_score:
-                continue
-            if max_score is not None and (video.get('score') or 0) > max_score:
-                continue
-            video_tag_ids = set(str(tag_id or "").strip() for tag_id in (video.get('tag_ids') or []) if str(tag_id or "").strip())
-            if include_tag_ids and not include_tag_ids.issubset(video_tag_ids):
-                continue
-            if exclude_tag_ids and exclude_tag_ids.intersection(video_tag_ids):
-                continue
-            if authors:
-                video_authors = set(
-                    str(actor or "").strip()
-                    for actor in (video.get('actors') or [])
-                    if str(actor or "").strip()
-                )
-                creator = str(video.get('creator') or '').strip()
-                if creator:
-                    video_authors.add(creator)
-                if not authors.intersection(video_authors):
-                    continue
-            if list_ids:
-                video_list_ids = set(str(list_id or "").strip() for list_id in (video.get('list_ids') or []) if str(list_id or "").strip())
-                if not list_ids.intersection(video_list_ids):
-                    continue
-            if keyword and not matches_keyword(video, keyword, tag_map=tag_map):
-                continue
-
-            filtered_videos.append(video)
+        filtered_videos = filter_media_items(
+            videos, include_tags=include_tag_ids, exclude_tags=exclude_tag_ids, authors=authors,
+            list_ids=list_ids, min_score=min_score, max_score=max_score,
+        )
+        if keyword:
+            filtered_videos = [v for v in filtered_videos if matches_keyword(v, keyword, tag_map=tag_map)]
 
         filtered_videos = sort_content_items(
             filtered_videos,

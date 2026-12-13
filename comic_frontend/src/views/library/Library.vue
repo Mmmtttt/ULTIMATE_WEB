@@ -162,40 +162,21 @@
       @select="handleBatchTaskAction"
     />
 
-    <van-popup
+    <MediaFilterPopup
       v-model:show="showFilterPanel"
-      :position="isDesktop ? 'center' : 'bottom'"
-      round
-      :style="isDesktop ? { width: '700px', height: '85vh' } : { height: '80%' }"
+      :applied="filterState"
+      :tags="availableTags"
+      :authors="availableAuthors"
+      :lists="availableLists"
+      :is-video-mode="isVideoMode"
+      @apply="applyDraft"
     >
-      <div class="filter-panel">
-        <van-nav-bar title="高级筛选" left-text="关闭" @click-left="showFilterPanel = false">
-          <template #right>
-            <van-button type="primary" size="small" @click="applyFilters">
-              确定
-            </van-button>
-          </template>
-        </van-nav-bar>
-
-        <AdvancedFilter
-          v-model:include-tags="includeTags"
-          v-model:exclude-tags="excludeTags"
-          v-model:selected-authors="selectedAuthors"
-          v-model:selected-list-ids="selectedListIds"
-          v-model:min-score="minScore"
-          v-model:unread-only="unreadOnly"
-          :tags="availableTags"
-          :authors="availableAuthors"
-          :lists="availableLists"
-          :is-video-mode="isVideoMode"
-        />
-        <div class="filter-panel__footer">
-          <van-button block plain type="primary" @click="openSmartListSaveDialog">
-            保存为智能清单
-          </van-button>
-        </div>
-      </div>
-    </van-popup>
+      <template #footer="{ draft }">
+        <van-button block plain type="primary" @click="openSmartListSaveDialog(draft)">
+          保存为智能清单
+        </van-button>
+      </template>
+    </MediaFilterPopup>
 
     <!-- Batch List Popup -->
     <van-popup
@@ -254,17 +235,17 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, toRefs } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useModeStore, useComicStore, useVideoStore, useTagStore, useListStore, useImportTaskStore, useRuntimeStore, useConfigStore, useAuthStore } from '@/stores'
 import { uiStateApi } from '@/api'
 import MediaGrid from '@/components/common/MediaGrid.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
-import AdvancedFilter from '@/components/filter/AdvancedFilter.vue'
+import MediaFilterPopup from '@/components/filter/MediaFilterPopup.vue'
+import { mediaFilters, mediaFilterQuery, mediaFilterLists } from '@/components/filter/mediaFilters'
 import ContentOrderEditor from '@/components/common/ContentOrderEditor.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { showToast, showConfirmDialog } from 'vant'
-import { useDevice } from '@/composables/useDevice'
 import { usePersistentPage } from '@/composables/useClientPagination'
 import { toBackendUrl } from '@/utils/url'
 import {
@@ -296,7 +277,6 @@ const importTaskStore = useImportTaskStore()
 const runtimeStore = useRuntimeStore()
 const configStore = useConfigStore()
 const authStore = useAuthStore()
-const { isDesktop } = useDevice()
 
 // State
 const showSortPanel = ref(false)
@@ -313,12 +293,15 @@ const selectedIds = ref([])
 const selectedItemMap = ref({})
 const batchSelectedListIds = ref([])
 const searchKeyword = ref('')
-const includeTags = ref([])
-const excludeTags = ref([])
-const selectedAuthors = ref([])
-const selectedListIds = ref([])
-const minScore = ref(0)
-const unreadOnly = ref(false)
+const filterState = ref(mediaFilters())
+const {
+  includeTags,
+  excludeTags,
+  selectedAuthors,
+  selectedListIds,
+  minScore,
+  unreadOnly
+} = toRefs(filterState.value)
 const currentSortField = ref('')
 const currentSortOrder = ref('desc')
 const suppressSearchStateWatch = ref(false)
@@ -354,15 +337,10 @@ function isSortFieldSupported(sortField) {
   return normalized === 'create_time' || normalized === 'score'
 }
 
-function buildPersistedStatePayload() {
+function buildPersistedStatePayload(filters = filterState.value) {
   const payload = {
     searchKeyword: String(searchKeyword.value || '').trim(),
-    includeTags: includeTags.value,
-    excludeTags: excludeTags.value,
-    selectedAuthors: selectedAuthors.value,
-    selectedListIds: selectedListIds.value,
-    minScore: minScore.value,
-    unreadOnly: unreadOnly.value
+    ...filters
   }
   if (!isDefaultSortState(currentSortField.value, currentSortOrder.value)) {
     payload.sortField = currentSortField.value
@@ -472,25 +450,7 @@ function buildListQueryParams(options = {}) {
   if (String(searchKeyword.value || '').trim()) {
     params.keyword = String(searchKeyword.value || '').trim()
   }
-  if (includeTags.value.length > 0) {
-    params.include_tag_ids = [...includeTags.value]
-  }
-  if (excludeTags.value.length > 0) {
-    params.exclude_tag_ids = [...excludeTags.value]
-  }
-  if (selectedAuthors.value.length > 0) {
-    params.authors = [...selectedAuthors.value]
-  }
-  if (selectedListIds.value.length > 0) {
-    params.list_ids = [...selectedListIds.value]
-  }
-  if (Number(minScore.value) > 0) {
-    params.min_score = Number(minScore.value)
-  }
-  if (unreadOnly.value && !isVideoMode.value) {
-    params.unread_only = 1
-  }
-  return params
+  return { ...params, ...mediaFilterQuery(filterState.value, !isVideoMode.value) }
 }
 
 function buildCustomOrderQueryParams() {
@@ -704,15 +664,7 @@ const availableAuthors = computed(() => {
   return isVideoMode.value ? videoStore.availableAuthors : comicStore.availableAuthors
 })
 
-const availableLists = computed(() => {
-  const contentType = isVideoMode.value ? 'video' : 'comic'
-  return listStore.lists
-    .filter(list => list.content_type === contentType)
-    .map(list => ({
-      ...list,
-      item_count: list.item_ids?.length || 0
-    }))
-})
+const availableLists = computed(() => mediaFilterLists(listStore.lists, isVideoMode.value ? 'video' : 'comic'))
 
 const activeFilters = computed(() => {
   const filters = []
@@ -804,7 +756,14 @@ async function onMenuSelect(action) {
   }
 }
 
-function openSmartListSaveDialog() {
+function applyDraft(draft) {
+  Object.assign(filterState.value, draft)
+  return applyFilters()
+}
+
+const smartListFilters = ref(null)
+function openSmartListSaveDialog(filters = filterState.value) {
+  smartListFilters.value = filters
   smartListName.value = ''
   showSmartListDialog.value = true
 }
@@ -821,10 +780,7 @@ async function beforeSaveSmartList(action) {
       name,
       source: 'library',
       contentType: isVideoMode.value ? 'video' : 'comic',
-      state: buildPersistedStatePayload() || {
-        searchKeyword: '', includeTags: [], excludeTags: [], selectedAuthors: [],
-        selectedListIds: [], minScore: 0, unreadOnly: false,
-      },
+      state: buildPersistedStatePayload(smartListFilters.value) || { searchKeyword: '', ...mediaFilters() },
     })
     showToast('智能清单已保存')
     smartListName.value = ''
@@ -1414,28 +1370,6 @@ onMounted(async () => {
   gap: 8px;
 }
 
-.filter-panel {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.filter-panel :deep(.advanced-filter) {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.filter-panel__footer {
-  flex: 0 0 auto;
-  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border-soft);
-  background: var(--surface-1);
-}
-
-.filter-panel :deep(.van-nav-bar) {
-  border-radius: 14px 14px 0 0;
-}
 
 .view-mode-sheet {
   padding-bottom: 10px;

@@ -18,7 +18,7 @@ from application.list_query_support import (
     matches_keyword,
     normalize_page,
     normalize_page_size,
-    normalize_string_list,
+    filter_media_items,
 )
 from application.persisted_content_metadata import (
     build_persisted_annotation,
@@ -316,27 +316,10 @@ class ComicAppService:
             tags = self._tag_repo.get_all()
             tag_map = {t.id: t.name for t in tags}
 
-            include_tag_ids = set(normalize_string_list(include_tags))
-            exclude_tag_ids = set(normalize_string_list(exclude_tags))
-            author_set = set(normalize_string_list(authors))
-            list_id_set = set(normalize_string_list(list_ids))
-
-            comics = [c for c in comics if not c.is_deleted]
-
-            if min_score is not None:
-                comics = [c for c in comics if c.score is not None and c.score >= min_score]
-            if max_score is not None:
-                comics = [c for c in comics if c.score is not None and c.score <= max_score]
-            if include_tag_ids:
-                comics = [c for c in comics if include_tag_ids.issubset(set(c.tag_ids or []))]
-            if exclude_tag_ids:
-                comics = [c for c in comics if not exclude_tag_ids.intersection(set(c.tag_ids or []))]
-            if author_set:
-                comics = [c for c in comics if str(c.author or "").strip() in author_set]
-            if list_id_set:
-                comics = [c for c in comics if list_id_set.intersection(set(c.list_ids or []))]
-            if unread_only:
-                comics = [c for c in comics if normalize_total_page(c.current_page, default=1) == 1]
+            comics = filter_media_items(
+                comics, include_tags=include_tags, exclude_tags=exclude_tags, authors=authors,
+                list_ids=list_ids, min_score=min_score, max_score=max_score, unread_only=unread_only,
+            )
             semantic_applied = False
             if keyword:
                 if semantic_order is not None:

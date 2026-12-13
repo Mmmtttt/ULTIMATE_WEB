@@ -108,6 +108,41 @@ def extract_available_authors(items: Sequence[Any] | None) -> List[str]:
     return sorted(author_set)
 
 
+def filter_media_items(
+    items: Iterable[Any], *, include_tags=None, exclude_tags=None, authors=None,
+    list_ids=None, min_score=None, max_score=None, unread_only=False, include_deleted=False,
+) -> List[Any]:
+    """Shared in-memory counterpart of the catalog index's advanced filter."""
+    included = set(normalize_string_list(include_tags))
+    excluded = set(normalize_string_list(exclude_tags))
+    creators = set(normalize_string_list(authors))
+    lists = set(normalize_string_list(list_ids))
+    result = []
+    for item in items:
+        if not include_deleted and read_value(item, "is_deleted"):
+            continue
+        if min_score is not None or max_score is not None:
+            score = read_value(item, "score")
+            if isinstance(item, dict) and score is None:
+                score = 0  # Unscored legacy video recommendations.
+            if score is None or (min_score is not None and score < min_score):
+                continue
+            if max_score is not None and score > max_score:
+                continue
+        if included or excluded:
+            tags = set(normalize_string_list(read_value(item, "tag_ids")))
+            if not included.issubset(tags) or not excluded.isdisjoint(tags):
+                continue
+        if creators and creators.isdisjoint(extract_item_authors(item)):
+            continue
+        if lists and lists.isdisjoint(normalize_string_list(read_value(item, "list_ids"))):
+            continue
+        if unread_only and normalize_page(read_value(item, "current_page", "current_unit")) != 1:
+            continue
+        result.append(item)
+    return result
+
+
 def normalize_page(value: Any, default: int = 1) -> int:
     try:
         page = int(value)

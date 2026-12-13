@@ -9,6 +9,7 @@ function normalizeMode(mode) {
 const EMPTY_STATE = () => ({
   sessionId: '',
   filters: {},
+  authors: [],
   favoriteChanges: {},
   items: [],
   loading: false,
@@ -65,6 +66,7 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
 
       patchState(key, {
         sessionId: response.data.session_id,
+        authors: response.data.available_authors || [],
         items: [],
         ready: true,
         loading: false,
@@ -96,6 +98,7 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
 
       patchState(key, {
         filters,
+        authors: response.data.available_authors || [],
         favoriteChanges: {},
         sessionId: response.data.session_id,
         items: [],

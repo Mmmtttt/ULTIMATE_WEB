@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Deque, Dict, Iterable, List, Optional, Sequence, Set
 
+from application.list_query_support import extract_available_authors, filter_media_items
 from core.constants import COVER_DIR, DATA_DIR
 from domain.comic.entity import Comic
 from domain.recommendation.entity import Recommendation
@@ -142,6 +143,8 @@ class FeedWorkCandidate:
     list_ids: List[str] = field(default_factory=list)
     last_access_time: str = ""
     already_read: bool = False
+    actors: List[str] = field(default_factory=list)
+    clip_episodes: List[int] = field(default_factory=list)
 
 
 class FeedWeightStrategy:
@@ -202,6 +205,7 @@ class FeedSession:
     recent_keys: Set[str] = field(default_factory=set)
     recent_order: Deque[str] = field(default_factory=deque)
     last_candidate_key: str = ""
+    available_authors: List[str] = field(default_factory=list)
 
 
 class RandomFeedService:
@@ -276,6 +280,7 @@ class RandomFeedService:
         seed = random.SystemRandom().randint(1, 2_147_483_647)
         rng = random.Random(seed)
         candidates = self._build_candidates(mode_key, normalized_filters)
+        available_authors = extract_available_authors(candidates)
         candidates = self._filter_candidates(candidates, mode_key, normalized_filters)
 
         session = FeedSession(
@@ -288,6 +293,7 @@ class RandomFeedService:
             candidates=candidates,
             rng=rng,
             filters=normalized_filters,
+            available_authors=available_authors,
         )
         with self._lock:
             self._trim_sessions_locked()
@@ -311,6 +317,7 @@ class RandomFeedService:
         seed = random.SystemRandom().randint(1, 2_147_483_647)
         rng = random.Random(seed)
         candidates = self._build_candidates(mode_key, normalized_filters)
+        available_authors = extract_available_authors(candidates)
         candidates = self._filter_candidates(candidates, mode_key, normalized_filters)
 
         with self._lock:
@@ -320,6 +327,7 @@ class RandomFeedService:
             current.seed = seed
             current.rng = rng
             current.candidates = candidates
+            current.available_authors = available_authors
             current.generated_count = 0
             current.created_at = _now_ts()
             current.strategy_name = strategy.name
@@ -426,6 +434,7 @@ class RandomFeedService:
             "strategy_name": session.strategy_name,
             "seed": session.seed,
             "candidate_count": len(session.candidates),
+            "available_authors": session.available_authors,
             "created_at": session.created_at,
         }
 
@@ -477,6 +486,8 @@ class RandomFeedService:
             item["total_pages"] = max(0, candidate.total_units)
             if candidate.source == "preview":
                 item["adjacent_pages"] = adjacent_pages
+        elif candidate.clip_episodes:
+            item["clip_episode"] = rng.choice(candidate.clip_episodes)
         return item
 
     @staticmethod
@@ -485,10 +496,12 @@ class RandomFeedService:
             return {}
         preference = _clean_str(filters.get("preference")).lower()
         return {
-            "list_id": _clean_str(filters.get("list_id")),
-            "include_tags": _clean_str_list(filters.get("include_tags")),
-            "exclude_tags": _clean_str_list(filters.get("exclude_tags")),
-            "unread_only": filters.get("unread_only") is True,
+            "list_ids": _clean_str_list(filters.get("list_ids", [filters.get("list_id")])),
+            "authors": _clean_str_list(filters.get("authors")),
+            "min_score": max(0.0, _safe_float(filters.get("min_score"))) or None,
+            "include_tags": _clean_str_list(filters.get("include_tag_ids", filters.get("include_tags"))),
+            "exclude_tags": _clean_str_list(filters.get("exclude_tag_ids", filters.get("exclude_tags"))),
+            "unread_only": filters.get("unread_only") in (True, 1),
             "preference": preference if preference in {"random", "score", "stale"} else "random",
             "hidden_ids": _clean_str_list(filters.get("hidden_ids")),
             "clips": filters.get("clips") is True,
@@ -512,39 +525,25 @@ class RandomFeedService:
             return 10 * 365 * 24 * 60 * 60
 
     def _filter_candidates(self, candidates: List[FeedWorkCandidate], mode: str, filters: Dict) -> List[FeedWorkCandidate]:
-        list_ids = {filters.get("list_id")} if filters.get("list_id") else set()
-        list_ids.add(self._FAVORITE_LIST_IDS[mode])
-        membership = self._load_list_membership(mode, list_ids)
+        selected_lists = filters.get("list_ids") or _clean_str_list([filters.get("list_id")])
+        membership = self._load_list_membership(mode, {*selected_lists, self._FAVORITE_LIST_IDS[mode]})
         for candidate in candidates:
             candidate.list_ids = list(membership.get((candidate.source, candidate.content_id), set()))
         if filters.get("preference") == "stale":
             self._hydrate_access_times(candidates, mode)
         video_resume_keys = self._load_video_resume_keys() if mode == "video" and filters.get("unread_only") else set()
         hidden_ids = set(filters.get("hidden_ids", []))
-        include_tags = set(filters.get("include_tags", []))
-        exclude_tags = set(filters.get("exclude_tags", []))
-        selected_list = filters.get("list_id")
-        result = []
-        for candidate in candidates:
-            tags = set(candidate.tag_ids or [])
-            if candidate.content_id in hidden_ids:
-                continue
-            if include_tags and not include_tags.issubset(tags):
-                continue
-            if exclude_tags.intersection(tags):
-                continue
-            if filters.get("unread_only"):
-                if mode == "video":
-                    if (candidate.source, candidate.content_id) in video_resume_keys:
-                        continue
-                    if candidate.current_unit > 1 or candidate.already_read:
-                        continue
-                elif candidate.current_unit > 1:
-                    continue
-            if selected_list and selected_list not in candidate.list_ids:
-                continue
-            result.append(candidate)
-        return result
+        matching = filter_media_items(
+            candidates, include_tags=filters.get("include_tags"), exclude_tags=filters.get("exclude_tags"),
+            authors=filters.get("authors"), list_ids=selected_lists, min_score=filters.get("min_score"),
+            unread_only=filters.get("unread_only"),
+        )
+        return [
+            candidate for candidate in matching
+            if candidate.content_id not in hidden_ids
+            and (candidate.source, candidate.content_id) not in video_resume_keys
+            and not (filters.get("unread_only") and candidate.already_read)
+        ]
 
     def _load_video_resume_keys(self) -> Set[tuple[str, str]]:
         try:
@@ -744,6 +743,11 @@ class RandomFeedService:
 
     def _build_video_candidates(self, allow_clips: bool = False) -> List[FeedWorkCandidate]:
         candidates: List[FeedWorkCandidate] = []
+        if allow_clips:
+            from application.feed_local_video import local_clip_episodes
+            from application.video_app_service import VideoAppService
+
+            resolver = VideoAppService(video_repo=self._video_repo)
 
         try:
             local_videos: List[Video] = self._video_repo.get_all()
@@ -757,6 +761,9 @@ class RandomFeedService:
             video_id = _clean_str(getattr(video, "id", ""))
             if not video_id:
                 continue
+            episodes = local_clip_episodes(video, resolver) if allow_clips else []
+            if allow_clips and not episodes:
+                continue
             image_urls = self._extract_video_local_images(video)
             if not image_urls and not allow_clips:
                 continue
@@ -765,6 +772,8 @@ class RandomFeedService:
                     mode="video",
                     source="local",
                     content_id=video_id,
+                    clip_episodes=episodes,
+                    actors=_clean_str_list(getattr(video, "actors", [])),
                     title=_clean_str(getattr(video, "title", video_id)),
                     author=_clean_str(getattr(video, "creator", "")),
                     score=_safe_float(getattr(video, "score", 0.0), 0.0),
@@ -776,6 +785,9 @@ class RandomFeedService:
                 )
             )
 
+        # Recommendation playback has no local full-video source, only remote providers.
+        if allow_clips:
+            return candidates
         try:
             preview_videos: List[VideoRecommendation] = self._video_recommendation_repo.get_all()
         except Exception as exc:
@@ -796,6 +808,7 @@ class RandomFeedService:
                     mode="video",
                     source="preview",
                     content_id=video_id,
+                    actors=_clean_str_list(getattr(video, "actors", [])),
                     title=_clean_str(getattr(video, "title", video_id)),
                     author=_clean_str(getattr(video, "creator", "")),
                     score=_safe_float(getattr(video, "score", 0.0), 0.0),

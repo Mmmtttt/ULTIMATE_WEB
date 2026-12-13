@@ -180,11 +180,12 @@
 
       <div v-if="showUnreadFilter" v-show="activeTab === 'unread'" class="unread-panel">
         <div class="score-row">
-          <span class="score-label">仅显示未读漫画</span>
+          <span class="score-label">{{ isVideoMode ? '仅显示未看视频' : '仅显示未读漫画' }}</span>
           <van-switch :model-value="unreadOnly" @update:model-value="updateUnreadOnly" />
         </div>
-        <div class="score-hint">阅读进度为 1 判定为未读</div>
+        <div class="score-hint">{{ isVideoMode ? '排除已看完或有播放进度的视频' : '阅读进度为 1 判定为未读' }}</div>
       </div>
+      <slot v-if="activeTab === 'extra'" name="extra" />
     </div>
   </div>
 </template>
@@ -193,6 +194,9 @@
 import { ref, computed, watch } from 'vue'
 
 const props = defineProps({
+  allowVideoUnread: Boolean,
+  extraTab: String,
+  extraActive: Boolean,
   tags: {
     type: Array,
     default: () => []
@@ -252,6 +256,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits([
+  'clear',
   'update:includeTags',
   'update:excludeTags',
   'update:selectedAuthors',
@@ -265,7 +270,7 @@ const activeTab = ref('tags')
 const tagSearch = ref('')
 const authorSearch = ref('')
 
-const showUnreadFilter = computed(() => !props.isVideoMode)
+const showUnreadFilter = computed(() => !props.isVideoMode || props.allowVideoUnread)
 
 const tabs = computed(() => {
   const baseTabs = [
@@ -277,6 +282,7 @@ const tabs = computed(() => {
   if (showUnreadFilter.value) {
     baseTabs.push({ id: 'unread', name: '未读' })
   }
+  if (props.extraTab) baseTabs.push({ id: 'extra', name: props.extraTab })
   return baseTabs
 })
 
@@ -289,6 +295,7 @@ watch(tabs, (value) => {
 
 const hasSelection = computed(() => {
   return (
+    props.extraActive ||
     props.includeTags.length > 0 ||
     props.excludeTags.length > 0 ||
     props.selectedAuthors.length > 0 ||
@@ -492,6 +499,7 @@ function emitChange(
 }
 
 function handleClear() {
+  emit('clear')
   emit('update:includeTags', [])
   emit('update:excludeTags', [])
   emit('update:selectedAuthors', [])
@@ -622,6 +630,7 @@ function handleClear() {
 
 .filter-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 16px;
   border-bottom: 1px solid var(--border-soft);
@@ -629,6 +638,7 @@ function handleClear() {
 }
 
 .tab-btn {
+  white-space: nowrap;
   padding: 6px 16px;
   border: 1px solid var(--border-soft);
   border-radius: 20px;
@@ -641,6 +651,11 @@ function handleClear() {
 
 .tab-btn:hover {
   background: var(--action-hover-bg);
+}
+
+@media (max-width: 560px) {
+  .filter-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .tab-btn { font-size: 13px; padding: 8px 2px; }
 }
 
 .tab-btn.active {
