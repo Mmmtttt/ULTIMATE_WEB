@@ -13,6 +13,20 @@ from core.enums import ContentType
 from application.tag_content_type_guard import validate_tag_ids_for_content_type
 
 
+def _normalize_batch_source(source) -> str:
+    """把调用方传来的条目来源归一到仓库契约：home / recommendation。
+
+    历史调用方混用过 'local'/'preview'，这里统一映射，避免字符串来源
+    匹配不到任何仓库导致「没有找到有效的…」或整批被丢弃。
+    """
+    text = str(source or "").strip().lower()
+    if text in {"local", "home"}:
+        return "home"
+    if text in {"preview", "recommendation"}:
+        return "recommendation"
+    return text
+
+
 class TagAppService:
     def __init__(
         self,
@@ -429,8 +443,8 @@ class TagAppService:
             if validation_error:
                 return ServiceResult.error(validation_error)
             
-            home_ids = [item.get('id') for item in comic_data if item.get('source') == 'home']
-            rec_ids = [item.get('id') for item in comic_data if item.get('source') == 'recommendation']
+            home_ids = [item.get('id') for item in comic_data if _normalize_batch_source(item.get('source')) == 'home']
+            rec_ids = [item.get('id') for item in comic_data if _normalize_batch_source(item.get('source')) == 'recommendation']
             home_updated = self._batch_update_repo(
                 self._comic_repo,
                 home_ids,
@@ -459,8 +473,8 @@ class TagAppService:
 
     def batch_remove_tags(self, comic_data: List[dict], tag_ids: List[str]) -> ServiceResult:
         try:
-            home_ids = [item.get('id') for item in comic_data if item.get('source') == 'home']
-            rec_ids = [item.get('id') for item in comic_data if item.get('source') == 'recommendation']
+            home_ids = [item.get('id') for item in comic_data if _normalize_batch_source(item.get('source')) == 'home']
+            rec_ids = [item.get('id') for item in comic_data if _normalize_batch_source(item.get('source')) == 'recommendation']
             home_updated = self._batch_update_repo(
                 self._comic_repo,
                 home_ids,
@@ -497,8 +511,8 @@ class TagAppService:
             if validation_error:
                 return ServiceResult.error(validation_error)
             
-            home_ids = [item.get('id') for item in video_data if item.get('source') == 'home']
-            rec_ids = [item.get('id') for item in video_data if item.get('source') == 'recommendation']
+            home_ids = [item.get('id') for item in video_data if _normalize_batch_source(item.get('source')) == 'home']
+            rec_ids = [item.get('id') for item in video_data if _normalize_batch_source(item.get('source')) == 'recommendation']
             home_updated = self._batch_update_repo(
                 self._video_repo,
                 home_ids,
@@ -527,8 +541,8 @@ class TagAppService:
     
     def batch_remove_tags_from_videos(self, video_data: List[dict], tag_ids: List[str]) -> ServiceResult:
         try:
-            home_ids = [item.get('id') for item in video_data if item.get('source') == 'home']
-            rec_ids = [item.get('id') for item in video_data if item.get('source') == 'recommendation']
+            home_ids = [item.get('id') for item in video_data if _normalize_batch_source(item.get('source')) == 'home']
+            rec_ids = [item.get('id') for item in video_data if _normalize_batch_source(item.get('source')) == 'recommendation']
             home_updated = self._batch_update_repo(
                 self._video_repo,
                 home_ids,

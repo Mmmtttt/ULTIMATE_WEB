@@ -879,7 +879,7 @@ async function handleAddTag() {
     const res = await tagApi.add(name, 'comic')
     const tagId = res.data?.tag_id || res.data?.id
     if (res.code === 200 && tagId) {
-      await tagApi.batchAddTags([{ id: recommendation.value.id, source: 'preview' }], [tagId])
+      await tagApi.batchAddTags([{ id: recommendation.value.id, source: 'recommendation' }], [tagId])
       await fetchDetail()
       await fetchAllTags()
       newTagName.value = ''
@@ -899,7 +899,7 @@ async function bindExistingTag(tag) {
   if (!tag?.id || currentTagIdSet.value.has(String(tag.id))) return
   tagAdding.value = true
   try {
-    await tagApi.batchAddTags([{ id: recommendation.value.id, source: 'preview' }], [tag.id])
+    await tagApi.batchAddTags([{ id: recommendation.value.id, source: 'recommendation' }], [tag.id])
     await fetchDetail()
     newTagName.value = ''
     showAddTag.value = false
@@ -916,7 +916,7 @@ async function handleRemoveTag(tag) {
     await showConfirmDialog({ title: '移除标签', message: `确定移除「${tag.name}」吗？` })
   } catch { return }
   try {
-    const comicData = [{ id: recommendation.value.id, source: 'preview' }]
+    const comicData = [{ id: recommendation.value.id, source: 'recommendation' }]
     await tagApi.batchRemoveTags(comicData, [tag.id])
     await fetchDetail()
     showSuccessToast('标签已移除')

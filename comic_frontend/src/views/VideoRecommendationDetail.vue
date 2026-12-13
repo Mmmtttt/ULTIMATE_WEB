@@ -1287,7 +1287,8 @@ async function handleAddTag() {
     const res = await tagApi.add(name, 'video')
     const tagId = res.data?.tag_id || res.data?.id
     if (res.code === 200 && tagId) {
-      await tagApi.batchAddTagsToVideos([recommendationId.value], [tagId])
+      // 后端 batch 接口要求 [{ id, source }] 结构，source=recommendation 走预览库视频仓库
+      await tagApi.batchAddTagsToVideos([{ id: recommendationId.value, source: 'recommendation' }], [tagId])
       await loadVideo()
       await fetchAllTags()
       newTagName.value = ''
@@ -1307,7 +1308,7 @@ async function bindExistingTag(tag) {
   if (!tag?.id || currentTagIdSet.value.has(String(tag.id))) return
   tagAdding.value = true
   try {
-    await tagApi.batchAddTagsToVideos([recommendationId.value], [tag.id])
+    await tagApi.batchAddTagsToVideos([{ id: recommendationId.value, source: 'recommendation' }], [tag.id])
     await loadVideo()
     newTagName.value = ''
     showAddTag.value = false
@@ -1324,7 +1325,7 @@ async function handleRemoveTag(tag) {
     await showConfirmDialog({ title: '移除标签', message: `确定移除「${tag.name}」吗？` })
   } catch { return }
   try {
-    await tagApi.batchRemoveTagsFromVideos([recommendationId.value], [tag.id])
+    await tagApi.batchRemoveTagsFromVideos([{ id: recommendationId.value, source: 'recommendation' }], [tag.id])
     await loadVideo()
     showSuccessToast('标签已移除')
   } catch (e) {
