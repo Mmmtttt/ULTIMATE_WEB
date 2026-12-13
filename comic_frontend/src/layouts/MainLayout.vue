@@ -269,14 +269,23 @@ function getScrollTop() {
   return window.scrollY || document.documentElement.scrollTop || document.body.scrollTop || 0
 }
 
+function isEditingText() {
+  const active = document.activeElement
+  if (!active) return false
+  const tag = String(active.tagName || '').toLowerCase()
+  return tag === 'input' || tag === 'textarea' || active.isContentEditable === true
+}
+
 function resetMobileChrome() {
   mobileChromeHidden.value = false
   lastScrollTop.value = getScrollTop()
 }
 
 function onMobileScroll() {
-  // 顶栏不渲染时（悬浮切换按钮开启）没有可隐藏的 chrome，别再联动隐藏 tabbar
-  if (!mobileChromeEnabled.value || !mobileHeaderVisible.value) {
+  // 下滑隐藏、上滑显示对「页面工具栏 + 底部 tabbar」生效。
+  // 顶栏是否渲染（悬浮切换按钮模式）只决定顶栏本身在不在场，
+  // 不应该连带禁用整套滚动隐藏：否则搜索栏和 tabbar 会变成常驻遮挡。
+  if (!mobileChromeEnabled.value) {
     mobileChromeHidden.value = false
     return
   }
@@ -285,7 +294,7 @@ function onMobileScroll() {
   const delta = currentTop - lastScrollTop.value
   if (currentTop < 24) {
     mobileChromeHidden.value = false
-  } else if (delta > 14) {
+  } else if (delta > 14 && !isEditingText()) {
     mobileChromeHidden.value = true
   } else if (delta < -8) {
     mobileChromeHidden.value = false
@@ -707,7 +716,9 @@ async function loadTeleDriveNavState() {
 
 .mobile-chrome-hidden :deep(.library-page .toolbar),
 .mobile-chrome-hidden :deep(.preview-page .toolbar) {
-  transform: translateY(calc(-1 * var(--mobile-header-offset) - 18px));
+  /* 工具栏 sticky 在 top = header-offset + 8px，所以除了补偿偏移，
+     再整体滑出自身高度的 140%，保证不同工具栏高度都完全滑出屏幕。 */
+  transform: translateY(calc(-1 * var(--mobile-header-offset) - 140%));
   opacity: 0;
   pointer-events: none;
 }
