@@ -1,8 +1,7 @@
-const { test, expect, startApiRequestRecorder } = require("../../../shared/e2e_helpers");
+const { BACKEND_BASE_URL, test, expect, startApiRequestRecorder } = require("../../../shared/e2e_helpers");
 
 const COMIC_ID = "CA100003";
 const TOTAL_PAGE = 5;
-const BACKEND_BASE_URL = "http://127.0.0.1:5010";
 
 async function setReaderDefaultConfig(page, overrides = {}) {
   await page.addInitScript((overrideConfig) => {

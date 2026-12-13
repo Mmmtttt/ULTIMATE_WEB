@@ -2,13 +2,13 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 
 const {
+  BACKEND_BASE_URL,
   test,
   expect,
   startApiRequestRecorder,
   hasApiCall,
 } = require("../../../shared/e2e_helpers");
 
-const BACKEND_BASE_URL = process.env.E2E_BACKEND_BASE_URL || "http://127.0.0.1:5010";
 const CACHED_RECOMMENDATION_ID = "CA910001";
 const UNCACHED_RECOMMENDATION_ID = "CA910002";
 const PARTIAL_CACHE_RECOMMENDATION_ID = "CA910006";

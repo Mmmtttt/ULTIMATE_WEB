@@ -3,7 +3,8 @@
     <!-- Filter & Sort Bar -->
     <div class="toolbar">
       <van-search
-        v-model="searchKeyword"
+        :model-value="searchKeyword"
+        @update:model-value="updateSearch"
         class="toolbar-search"
         type="text"
         shape="round"
@@ -15,7 +16,7 @@
             type="button"
             class="toolbar-search-clear"
             aria-label="清空搜索"
-            @click.stop="clearSearchKeyword"
+            @click.stop="updateSearch('')"
           >
             <van-icon name="cross" />
           </button>
@@ -247,6 +248,7 @@ import ContentOrderEditor from '@/components/common/ContentOrderEditor.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { showToast, showConfirmDialog } from 'vant'
 import { usePersistentPage } from '@/composables/useClientPagination'
+import { useBrowseSearch } from '@/composables/useBrowseSearch'
 import { toBackendUrl } from '@/utils/url'
 import {
   buildBatchTaskActions,
@@ -254,7 +256,6 @@ import {
   buildSortOptions,
   buildUiStateScope,
   DEFAULT_CONFIG,
-  debounce,
   decodeSortSelection,
   getOrCreateUiStateClientId,
   isAllSelected,
@@ -292,7 +293,15 @@ const isManageMode = ref(false)
 const selectedIds = ref([])
 const selectedItemMap = ref({})
 const batchSelectedListIds = ref([])
-const searchKeyword = ref('')
+const { searchKeyword, beginRestore, updateSearch } = useBrowseSearch({
+  resetPage() {
+    clearSelection()
+    skipNextPageFetch.value = currentPage.value !== 1
+    goFirst()
+  },
+  refresh: loadData,
+  persist: persistViewState
+})
 const filterState = ref(mediaFilters())
 const {
   includeTags,
@@ -304,7 +313,6 @@ const {
 } = toRefs(filterState.value)
 const currentSortField = ref('')
 const currentSortOrder = ref('desc')
-const suppressSearchStateWatch = ref(false)
 const customOrderItems = ref([])
 const pageWatchReady = ref(false)
 const skipNextPageFetch = ref(false)
@@ -388,15 +396,17 @@ async function persistViewState() {
   await uiStateApi.save(getUiStateScope(), payload, uiStateClientId)
 }
 
-async function restoreViewState() {
-  suppressSearchStateWatch.value = true
-  let parsed = loadBrowseState(getUiStateScope(), null)
+async function restoreViewState(currentVersion, restoreKeyword) {
+  const scope = getUiStateScope()
+  let parsed = loadBrowseState(scope, null)
   if (!parsed) {
-    const response = await uiStateApi.get(getUiStateScope(), uiStateClientId)
+    // Saved preferences are optional; a failed read must not block the live search.
+    const response = await uiStateApi.get(scope, uiStateClientId).catch(() => null)
+    if (currentVersion !== initVersion.value || scope !== getUiStateScope()) return
     parsed = response?.data?.state
   }
+  const restored = restoreKeyword(parsed?.searchKeyword)
   if (!parsed) {
-    searchKeyword.value = ''
     includeTags.value = []
     excludeTags.value = []
     selectedAuthors.value = []
@@ -406,10 +416,8 @@ async function restoreViewState() {
     currentSortField.value = ''
     currentSortOrder.value = 'desc'
     currentStore.value.setSortState?.(null, currentSortOrder.value)
-    suppressSearchStateWatch.value = false
-    return false
+    return
   }
-  searchKeyword.value = String(parsed.searchKeyword || '').trim()
   includeTags.value = parsed.includeTags || []
   excludeTags.value = parsed.excludeTags || []
   selectedAuthors.value = parsed.selectedAuthors || []
@@ -418,12 +426,10 @@ async function restoreViewState() {
   unreadOnly.value = Boolean(parsed.unreadOnly)
   currentSortField.value = isSortFieldSupported(parsed.sortField) ? String(parsed.sortField || '').trim() : ''
   currentSortOrder.value = normalizeSortOrder(parsed.sortOrder)
-  if (Number(parsed.currentPage) >= 1) {
+  if (restored && Number(parsed.currentPage) >= 1) {
     currentPage.value = Math.max(1, Math.floor(Number(parsed.currentPage)))
   }
   currentStore.value.setSortState?.(currentSortField.value || null, currentSortOrder.value)
-  suppressSearchStateWatch.value = false
-  return true
 }
 
 function sanitizeFilterStateForCurrentMode() {
@@ -1027,10 +1033,6 @@ async function clearAllFilters() {
   await persistViewState()
 }
 
-function clearSearchKeyword() {
-  searchKeyword.value = ''
-}
-
 async function removeFilter(filter) {
   clearSelection()
   if (filter.type === 'includeTag') {
@@ -1087,22 +1089,22 @@ function shouldRequestAvailableAuthors() {
 async function initializePage(force = false) {
   const currentVersion = ++initVersion.value
   pageWatchReady.value = false
-  await restoreViewState()
+  const { restoreKeyword, loadRestored } = beginRestore()
+  await restoreViewState(currentVersion, restoreKeyword)
+  if (currentVersion !== initVersion.value) return
   const smartListId = String(route.query.smartListId || '').trim()
   if (smartListId) {
     try {
       const smartList = (await loadSmartLists(authStore.mode, uiStateClientId))
         .find((item) => String(item?.id) === smartListId)
+      if (currentVersion !== initVersion.value) return
       if (smartList?.source === 'library' && smartList.contentType === (isVideoMode.value ? 'video' : 'comic')) {
-        suppressSearchStateWatch.value = true
-        try {
-          applySmartListState(smartList.state)
-        } finally {
-          suppressSearchStateWatch.value = false
-        }
+        restoreKeyword(smartList.state?.searchKeyword)
+        applySmartListState(smartList.state)
         router.replace({ query: { ...route.query, smartListId: undefined } })
       }
     } catch (error) {
+      if (currentVersion !== initVersion.value) return
       showToast('读取智能清单失败')
     }
   }
@@ -1113,16 +1115,13 @@ async function initializePage(force = false) {
     includeTags.value = [route.query.tagId]
   }
 
-  await loadData(force, { includeAvailableAuthors: true })
+  await loadRestored(force)
+  if (currentVersion !== initVersion.value) return
   sanitizeFilterStateForCurrentMode()
-  if (currentVersion !== initVersion.value) {
-    return
-  }
   pageWatchReady.value = true
 }
 
 function applySmartListState(state = {}) {
-  searchKeyword.value = String(state.searchKeyword || '').trim()
   includeTags.value = Array.isArray(state.includeTags) ? [...state.includeTags] : []
   excludeTags.value = Array.isArray(state.excludeTags) ? [...state.excludeTags] : []
   selectedAuthors.value = Array.isArray(state.selectedAuthors) ? [...state.selectedAuthors] : []
@@ -1177,22 +1176,6 @@ watch(currentPage, async (page, previousPage) => {
     return
   }
   await loadData()
-})
-
-const debouncedSearchRefresh = debounce(() => {
-  loadData()
-    .then(() => persistViewState())
-    .catch(() => {})
-}, 260)
-
-watch(searchKeyword, () => {
-  if (suppressSearchStateWatch.value) {
-    return
-  }
-  clearSelection()
-  skipNextPageFetch.value = currentPage.value !== 1
-  goFirst()
-  debouncedSearchRefresh()
 })
 
 onMounted(async () => {

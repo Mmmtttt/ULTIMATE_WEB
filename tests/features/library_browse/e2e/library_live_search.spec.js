@@ -188,6 +188,34 @@ async function assertRealtimeSearch(page, options) {
   await expect(page.locator(".media-card")).toHaveCount(items.length);
 }
 
+for (const library of ["library", "preview"]) {
+  test(`${library} keeps video keywords entered while restoring the new mode`, async ({ page }) => {
+    const scope = library + "_state_video";
+    const path = library === "library" ? "/api/v1/video/list" : "/api/v1/video/recommendation/list";
+    const keyword = "just-typed";
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/v1/ui-state?**", async route => {
+      if (new URL(route.request().url()).searchParams.get("scope") !== scope) return route.continue();
+      await pending;
+      await route.fulfill({ json: { code: 200, data: { state: { searchKeyword: "old", minScore: 3 } } } });
+    });
+    await page.goto("/" + library);
+    const restoring = page.waitForRequest(r => new URL(r.url()).searchParams.get("scope") === scope);
+    await page.locator(".sidebar .mode-switch").click();
+    await restoring;
+    const input = page.locator(".toolbar-search input").first();
+    await input.fill(keyword);
+    const result = page.waitForRequest(r => {
+      const url = new URL(r.url());
+      return url.pathname === path && url.searchParams.get("min_score") === "3";
+    });
+    release();
+    expect(new URL((await result).url()).searchParams.get("keyword")).toBe(keyword);
+    await expect(input).toHaveValue(keyword);
+  });
+}
+
 test("library search filters local items immediately without manual submit", async ({ page }) => {
   await assertRealtimeSearch(page, {
     path: "/library",

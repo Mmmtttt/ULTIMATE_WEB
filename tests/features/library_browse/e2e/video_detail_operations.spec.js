@@ -1,4 +1,5 @@
 const {
+  BACKEND_BASE_URL,
   test,
   expect,
   startApiRequestRecorder,
@@ -8,27 +9,23 @@ const {
 const PRIMARY_VIDEO_ID = "VA900001";
 const VIDEO_TITLE = "Seed Video";
 
-async function restoreVideoIfInTrash(page) {
-  let lastError = null;
-  for (let i = 0; i < 3; i++) {
-    try {
-      await page.goto("/trash", { waitUntil: "domcontentloaded" });
-      lastError = null;
-      break;
-    } catch (error) {
-      lastError = error;
-      await page.waitForTimeout(300);
-    }
-  }
-  if (lastError) {
-    throw lastError;
-  }
-  await page.waitForLoadState("networkidle");
-  const trashItem = page.locator(".media-item", { hasText: VIDEO_TITLE }).first();
-  if (await trashItem.isVisible().catch(() => false)) {
-    await trashItem.getByRole("button", { name: "恢复" }).click();
-    await page.waitForTimeout(500);
-  }
+const TRASH_API = `${BACKEND_BASE_URL}/api/v1/video/trash`;
+
+async function videoInTrash(request) {
+  const response = await request.get(`${TRASH_API}/list`);
+  expect(response.ok()).toBeTruthy();
+  const payload = await response.json();
+  expect(payload.code, payload.msg).toBe(200);
+  return payload.data.some(video => video.id === PRIMARY_VIDEO_ID);
+}
+
+async function restoreVideoIfInTrash(request) {
+  if (!await videoInTrash(request)) return;
+  const response = await request.put(`${TRASH_API}/restore`, { data: { video_id: PRIMARY_VIDEO_ID } });
+  expect(response.ok()).toBeTruthy();
+  const payload = await response.json();
+  expect(payload.code, payload.msg).toBe(200);
+  expect(await videoInTrash(request)).toBe(false);
 }
 
 test("video detail page updates score via API", async ({ page }) => {
@@ -87,41 +84,22 @@ test("video detail page toggles favorite via API", async ({ page }) => {
     .toBeTruthy();
 });
 
-test("video detail page moves to trash via API", async ({ page }) => {
-  const apiRequests = startApiRequestRecorder(page);
-
-  await restoreVideoIfInTrash(page);
-
+test("video detail page moves to trash via API", async ({ page, request }) => {
+  await restoreVideoIfInTrash(request);
   try {
     await page.goto(`/video/${PRIMARY_VIDEO_ID}`);
     await expect(page.locator(".video-title, .detail-title").first()).toContainText(VIDEO_TITLE);
-
-    const trashButton = page.getByRole("button", { name: "删除" });
-    await trashButton.click();
-
-    await page.waitForTimeout(300);
-
-    const confirmButton = page.locator(".van-dialog__confirm");
-    if (await confirmButton.isVisible().catch(() => false)) {
-      await confirmButton.click();
-    }
-
-    await expect
-      .poll(
-        () =>
-          hasApiCall(
-            apiRequests,
-            (item) => item.url.includes("/api/v1/video/trash/move") && item.method === "PUT",
-          ),
-        { timeout: 8000 },
-      )
-      .toBeTruthy();
+    await page.getByRole("button", { name: "删除" }).click();
+    const moved = page.waitForResponse(response =>
+      response.url() === `${TRASH_API}/move` && response.request().method() === "PUT"
+    );
+    await page.locator(".van-dialog__confirm").click();
+    // The success handler navigates back, so Chromium may already have released the body.
+    expect((await moved).ok()).toBeTruthy();
+    expect(await videoInTrash(request)).toBe(true);
   } finally {
-    try {
-      await restoreVideoIfInTrash(page);
-    } catch {
-      // cleanup should not turn a validated main assertion into a false negative
-    }
+    // The default UI mode is comic. Restore the exact video directly, even after a failed assertion.
+    await restoreVideoIfInTrash(request);
   }
 });
 

@@ -81,6 +81,7 @@ function buildPaginatedData(items = [], options = {}) {
 }
 
 module.exports = {
+  BACKEND_BASE_URL: process.env.E2E_BACKEND_BASE_URL || `http://127.0.0.1:${process.env.PW_BACKEND_PORT || 5010}`,
   test,
   expect,
   startApiRequestRecorder,
