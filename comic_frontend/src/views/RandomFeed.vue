@@ -1,32 +1,21 @@
 <template>
   <div class="random-feed-page">
-    <section v-show="controlsVisible" class="feed-toolbar">
-      <div class="feed-title-group">
-        <h1 class="feed-title">{{ isVideoMode ? '视频随机流' : '漫画随机流' }}</h1>
-        <p class="feed-subtitle">本地库 + 已缓存预览库，随机序列可重复、可无限下滑</p>
-        <p class="feed-toolbar-hint">点击当前图片显示操作按钮</p>
+    <section v-show="controlsVisible || !items.length" class="feed-toolbar">
+      <div v-if="isVideoMode" class="feed-switch">
+        <button v-for="(label, i) in ['缩略图', '短片']" :key="label" :aria-pressed="clips === !!i"
+          :disabled="refreshing" @click="clips !== !!i && handleRefresh({ ...filters, clips: !!i })">{{ label }}</button>
       </div>
+      <strong v-else>漫画随机流</strong>
       <div class="feed-toolbar-actions">
-        <van-button
-          size="small"
-          plain
-          data-testid="random-feed-refresh"
-          :loading="refreshing"
-          @click="handleRefresh"
-        >
-          刷新序列
-        </van-button>
-        <van-button
-          size="small"
-          type="primary"
-          data-testid="random-feed-detail"
-          :disabled="!controlItem"
-          @click.stop="goToDetail(controlItem)"
-        >
-          查看详情
-        </van-button>
+        <van-button size="small" round icon="filter-o" @click="panel = 'filter'">筛选</van-button>
+        <van-button size="small" round icon="replay" data-testid="random-feed-refresh" :loading="refreshing"
+          @click="handleRefresh()">刷新</van-button>
+        <van-button v-show="controlItem" size="small" round type="primary" data-testid="random-feed-detail"
+          @click.stop="goToDetail(controlItem)">详情</van-button>
       </div>
     </section>
+    <FeedOptions v-if="panel" :panel="panel" :mode="modeKey" :filters="filters" :item="controlItem"
+      @close="panel = ''" @apply="handleRefresh" />
 
     <section v-show="controlsVisible" class="feed-status">
       <span v-if="currentItem">第 {{ activeIndex + 1 }} 项 / 无限序列</span>
@@ -38,17 +27,19 @@
       ref="feedScroller"
       class="feed-scroller"
       data-testid="random-feed-scroller"
+      :aria-busy="refreshing || loading"
+      :inert="refreshing"
       @scroll.passive="handleScroll"
     >
       <article
         v-for="(item, index) in items"
-        :key="`${item.content_id}-${item.source}-${index}`"
+        :key="`${modeState.sessionId}-${item.content_id}-${item.source}-${index}`"
         class="feed-card"
         data-testid="random-feed-card"
       >
         <div
           class="feed-image-shell"
-          @click="handleImageTap(index)"
+          @click="handleImageTap(index, $event)"
           @wheel="handleWheel($event, index)"
           @touchstart="handleTouchStart($event, index)"
           @touchmove="handleTouchMove($event, index)"
@@ -56,7 +47,9 @@
           @touchcancel="handleTouchEnd($event, index)"
           @mousedown.prevent="startMouseDrag($event, index)"
         >
-          <img
+          <FeedClip v-if="clips && index === activeIndex && !navigatingAway"
+            :item="item" :image-style="getImageStyle(index)" @position="item.clip = $event" />
+          <img v-if="item.image_url"
             class="feed-image"
             draggable="false"
             :src="toDisplayUrl(item.image_url)"
@@ -65,30 +58,33 @@
             loading="lazy"
           />
           <div v-if="index === activeIndex && !controlsVisible" class="feed-image-tap-hint">
-            点击图片显示操作
+            轻触显示操作
           </div>
         </div>
 
-        <div v-show="isOverlayVisible(index)" class="feed-overlay">
+        <div v-if="isOverlayVisible(index)" class="feed-overlay">
           <div class="feed-meta-row">
-            <span class="feed-source">{{ item.source === 'preview' ? '预览缓存' : '本地库' }}</span>
+            <span class="feed-source">{{ item.source === 'preview' ? '预览库' : '本地库' }}</span>
             <span v-if="item.page_num" class="feed-page">页码 {{ item.page_num }}</span>
           </div>
           <h2 class="feed-item-title">{{ item.title || item.content_id }}</h2>
           <p class="feed-item-author">{{ item.author || '未知作者' }}</p>
-          <p class="feed-gesture-hint">
-            双击或 Ctrl+滚轮缩放；缩放后可拖拽。
-          </p>
-          <van-button
-            size="small"
-            type="primary"
-            block
-            class="detail-button"
-            data-testid="random-feed-card-detail"
-            @click.stop="goToDetail(item)"
-          >
-            查看详情
-          </van-button>
+          <div class="quick-actions">
+            <button v-if="!isVideoMode" :disabled="!hasPage(item, -1)" @click="stepPage(item, -1)" aria-label="上一页"><van-icon name="arrow-left" /></button>
+            <button v-if="!isVideoMode" :disabled="!hasPage(item, 1)" @click="stepPage(item, 1)" aria-label="下一页"><van-icon name="arrow" /></button>
+            <button @click="favorite(item)" :disabled="favoriteBusy" :class="{ starred: item.is_favorite }">
+              <van-icon :name="item.is_favorite ? 'star' : 'star-o'" />{{ item.is_favorite ? '已收藏' : '收藏' }}
+            </button>
+            <button v-if="!isVideoMode || (clips && item.clip)" @click="bookmark(item)"><van-icon name="bookmark-o" />书签</button>
+            <button @click="panel = 'list'"><van-icon name="plus" />清单</button>
+            <button aria-label="不感兴趣" title="不感兴趣" @click="hideWork(item)"><van-icon name="minus" /></button>
+          </div>
+          <div class="feed-open">
+            <van-button round size="small" data-testid="random-feed-card-detail" @click.stop="goToDetail(item)">查看详情</van-button>
+            <van-button round size="small" type="primary" @click.stop="openWork(item)">
+              {{ !isVideoMode ? '从此页阅读' : clips && item.clip ? '从这里播放' : '播放原片' }}
+            </van-button>
+          </div>
         </div>
       </article>
 
@@ -100,7 +96,10 @@
         <van-loading size="20px" />
         <span>初始化随机序列…</span>
       </div>
-      <div v-else-if="errorText" class="tail-error">{{ errorText }}</div>
+      <div v-else-if="!items.length || errorText" class="tail-error">
+        {{ errorText || '没有符合条件的内容，请调整筛选' }}
+        <button v-if="!items.length" @click="handleRefresh({ clips })">重置筛选</button>
+      </div>
     </section>
   </div>
 </template>
@@ -108,7 +107,11 @@
 <script setup>
 import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import { showFailToast } from 'vant'
+import { showFailToast, showToast } from 'vant'
+import FeedClip from '@/components/common/FeedClip.vue'
+import FeedOptions from '@/components/common/FeedOptions.vue'
+import { historyApi } from '@/api/history'
+import { listApi } from '@/api/list'
 import { imageApi } from '@/api'
 import { useModeStore, useRandomFeedStore } from '@/stores'
 import { addDocumentListener, addWindowListener, removeDocumentListener, removeWindowListener } from '@/runtime/browser'
@@ -126,7 +129,8 @@ defineOptions({
 const feedScroller = ref(null)
 const activeIndex = ref(0)
 const refreshing = ref(false)
-const loadingTailPromise = ref(null)
+const panel = ref('')
+const favoriteBusy = ref(false)
 const controlsVisible = ref(false)
 const controlIndex = ref(0)
 const restoringViewState = ref(false)
@@ -153,6 +157,8 @@ const zoomState = reactive({
 const isVideoMode = computed(() => modeStore.isVideoMode)
 const modeKey = computed(() => (isVideoMode.value ? 'video' : 'comic'))
 const modeState = computed(() => randomFeedStore.getState(modeKey.value))
+const filters = computed(() => modeState.value.filters)
+const clips = computed(() => isVideoMode.value && Boolean(filters.value.clips))
 const items = computed(() => modeState.value.items || [])
 const loading = computed(() => modeState.value.loading)
 const loadingMore = computed(() => modeState.value.loadingMore)
@@ -387,6 +393,7 @@ function scheduleReleaseScrollSync() {
   releaseScrollSyncRaf = window.requestAnimationFrame(() => {
     suppressScrollSync.value = false
     releaseScrollSyncRaf = 0
+    if (!navigatingAway.value && !restoringViewState.value && !refreshing.value) updateActiveIndexByScroll()
   })
 }
 
@@ -412,20 +419,12 @@ async function ensureRandomData() {
   }
 }
 
-async function loadMore() {
-  if (loadingTailPromise.value) {
-    return loadingTailPromise.value
+async function loadMore(mode = modeKey.value) {
+  try {
+    await randomFeedStore.loadMore(mode, 18)
+  } catch (error) {
+    showFailToast(error?.message || '加载随机流失败')
   }
-  loadingTailPromise.value = randomFeedStore
-    .loadMore(modeKey.value, 18)
-    .catch((error) => {
-      showFailToast(error?.message || '加载随机流失败')
-      return []
-    })
-    .finally(() => {
-      loadingTailPromise.value = null
-    })
-  return loadingTailPromise.value
 }
 
 function preloadAround(index) {
@@ -442,14 +441,22 @@ function preloadAround(index) {
   }
 }
 
-async function handleRefresh() {
+async function handleRefresh(nextFilters = filters.value) {
+  if (refreshing.value) return
+  panel.value = ''
+  const mode = modeKey.value
   refreshing.value = true
   try {
-    await randomFeedStore.refreshSequence(modeKey.value)
-    await loadMore()
-    activeIndex.value = 0
+    await randomFeedStore.refreshSequence(mode, nextFilters)
+    if (mode === modeKey.value) {
+      preloadCache.clear()
+      controlIndex.value = 0
+      activeIndex.value = 0
+      resetZoom()
+    }
+    await loadMore(mode)
+    if (mode !== modeKey.value) return
     controlsVisible.value = false
-    resetZoom()
     await nextTick()
     if (feedScroller.value) {
       feedScroller.value.scrollTop = 0
@@ -461,7 +468,70 @@ async function handleRefresh() {
   }
 }
 
-function goToDetail(item = currentItem.value) {
+function hasPage(item, delta) {
+  const page = item.page_num + delta
+  if (item.source === 'preview') return item.adjacent_pages?.includes(page)
+  return page > 0 && page <= item.total_pages
+}
+
+function stepPage(item, delta) {
+  if (!hasPage(item, delta)) return
+  if (item.adjacent_pages && !item.adjacent_pages.includes(item.page_num)) {
+    item.adjacent_pages.push(item.page_num)
+  }
+  item.page_num += delta
+  item.image_url = item.image_url.replace(/page_num=\d+/, 'page_num=' + item.page_num)
+  resetZoom()
+}
+
+async function favorite(item) {
+  if (favoriteBusy.value) return
+  favoriteBusy.value = true
+  try {
+    const toggle = isVideoMode.value ? listApi.toggleFavoriteVideo : listApi.toggleFavorite
+    const result = await toggle(item.content_id, item.source)
+    if (result.code !== 200) throw new Error(result.msg)
+    randomFeedStore.setFavorite(item, result.data.is_favorited)
+    showToast(result.data.is_favorited ? '已收藏' : '已取消收藏')
+  } catch (e) { showFailToast(e.message || '收藏失败') }
+  finally { favoriteBusy.value = false }
+}
+
+async function bookmark(item) {
+  const clip = item.clip
+  if (isVideoMode.value && !clip) return
+  try {
+    const result = await historyApi.savePosition({
+      kind: 'bookmark', content_type: modeKey.value, source: item.source, content_id: item.content_id,
+      part: clip?.part || 0, position: clip ? Math.floor(clip.position) : item.page_num,
+      total: clip ? Math.ceil(clip.total) : item.total_pages
+    })
+    if (result.code !== 200) throw new Error(result.msg)
+    showToast('已保存到书签')
+  } catch (e) { showFailToast(e.message || '添加书签失败') }
+}
+
+function hideWork(item) {
+  const hidden = new Set(filters.value.hidden_ids || [])
+  hidden.add(item.content_id)
+  handleRefresh({ ...filters.value, hidden_ids: [...hidden] })
+  showToast('本次随机流不再推荐，可在筛选中重置')
+}
+
+function openWork(item) {
+  if (isVideoMode.value) {
+    const clip = clips.value && item.clip
+    goToDetail(item, clip ? { play: '1', t: clip.position, part: clip.part } : { play: '1' })
+    return
+  }
+  saveViewState()
+  router.push({
+    name: item.source === 'preview' ? 'RecommendationReader' : 'ComicReader',
+    params: { id: item.content_id }, query: { page: item.page_num }
+  })
+}
+
+function goToDetail(item = currentItem.value, query = {}) {
   const target = item || currentItem.value
   if (!target?.detail_route_name || !target?.detail_id) {
     showFailToast('当前推荐项暂不支持跳转详情')
@@ -471,7 +541,7 @@ function goToDetail(item = currentItem.value) {
   navigatingAway.value = true
   router.push({
     name: target.detail_route_name,
-    params: { id: target.detail_id }
+    params: { id: target.detail_id }, query
   })
 }
 
@@ -483,7 +553,21 @@ function handleScroll() {
   saveViewState()
 }
 
-function handleImageTap(index) {
+let lastTap = null
+let dragged = false
+function handleImageTap(index, event) {
+  if (dragged) {
+    dragged = false
+    return
+  }
+  const now = Date.now()
+  if (lastTap && lastTap.index === index && now - lastTap.time < 320 &&
+    Math.hypot(lastTap.x - event.clientX, lastTap.y - event.clientY) < 36) {
+    lastTap = null
+    toggleZoom(event, index)
+  } else {
+    lastTap = { index, time: now, x: event.clientX, y: event.clientY }
+  }
   if (index !== activeIndex.value) {
     const shouldToggleControls = controlsVisible.value !== true
     if (shouldToggleControls) {
@@ -534,6 +618,7 @@ function handleWheel(event, index) {
 }
 
 function startMouseDrag(event, index) {
+  dragged = false
   if (index !== activeIndex.value || zoomState.scale <= 1) return
   zoomState.mouseDragging = true
   zoomState.mouseStartX = event.clientX
@@ -544,6 +629,10 @@ function startMouseDrag(event, index) {
 
 function onMouseMove(event) {
   if (!zoomState.mouseDragging) return
+  if (Math.hypot(event.clientX - zoomState.mouseStartX, event.clientY - zoomState.mouseStartY) > 5) {
+    dragged = true
+    lastTap = null
+  }
   applyPan(
     zoomState.startX + (event.clientX - zoomState.mouseStartX),
     zoomState.startY + (event.clientY - zoomState.mouseStartY)
@@ -640,6 +729,7 @@ async function handleResize() {
 }
 
 watch(modeKey, async () => {
+  panel.value = ''
   const shouldRestore = hasStoredViewStateForMode(modeKey.value)
   restoringViewState.value = true
   activeIndex.value = 0
@@ -670,7 +760,7 @@ watch(
       resetZoom()
     }
     preloadAround(index)
-    if (index >= items.value.length - 4) {
+    if (!refreshing.value && index >= items.value.length - 4) {
       await loadMore()
     }
     if (!navigatingAway.value) {
@@ -758,37 +848,16 @@ watch(
 }
 
 .feed-toolbar {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 8px 0;
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px;
+  padding:8px 12px;
 }
-
-.feed-title-group {
-  min-width: 0;
-}
-
-.feed-title {
-  margin: 0;
-  font-size: 21px;
-  line-height: 1.2;
-  color: var(--text-strong);
-  letter-spacing: 0.01em;
-}
-
-.feed-subtitle {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--text-tertiary);
-}
-
-.feed-toolbar-hint {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
+.feed-switch { display:flex; padding:3px; background:var(--surface-2); border-radius:20px; }
+.feed-switch button { padding:6px 10px; border:none; border-radius:18px; font-size:13px; color:var(--text-secondary); background:none; cursor:pointer; }
+.feed-switch button[aria-pressed=true] { color:white; background:#2365dc; }
 .feed-toolbar-actions {
   display: flex;
   align-items: center;
@@ -801,7 +870,7 @@ watch(
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 0 8px;
+  padding: 0 12px 6px;
   font-size: 11px;
   color: var(--text-secondary);
 }
@@ -876,7 +945,7 @@ watch(
   left: 0;
   right: 0;
   bottom: 0;
-  padding: 14px;
+  padding: 32px max(14px, calc(50% - 280px)) 14px;
   background: linear-gradient(180deg, rgba(2, 8, 18, 0) 0%, rgba(2, 8, 18, 0.86) 46%, rgba(2, 8, 18, 0.96) 100%);
   color: #f3f5f8;
 }
@@ -896,6 +965,7 @@ watch(
   padding: 2px 8px;
 }
 
+.feed-item-title, .feed-item-author { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .feed-item-title {
   margin: 10px 0 4px;
   font-size: 17px;
@@ -910,18 +980,21 @@ watch(
   opacity: 0.9;
 }
 
-.feed-gesture-hint {
-  margin: 8px 0 10px;
-  font-size: 12px;
-  opacity: 0.8;
+.quick-actions, .feed-open { display:flex; align-items:center; gap:8px; margin-top:10px; }
+.quick-actions { justify-content:space-between; }
+.quick-actions button, .feed-open .van-button { pointer-events:auto; }
+.quick-actions button {
+  display:flex; align-items:center; gap:4px; color:white; background:transparent;
+  border:0; cursor:pointer; padding:4px; min-height:36px; font-size:13px;
 }
-
-.detail-button {
-  pointer-events: auto;
-  --van-button-primary-background: #1f6bff;
-  --van-button-primary-border-color: #1f6bff;
-}
-
+.quick-actions .van-icon { font-size:19px; }
+.quick-actions .starred { color:#ffcf69; }
+.quick-actions button:disabled { opacity:0.4; }
+.feed-open .van-button { flex:1; min-height:36px; }
+.feed-image { z-index:0; }
+.feed-image-shell :deep(video), .feed-image-shell :deep(.clip-tools), .feed-image-tap-hint { z-index:1; }
+.feed-overlay { z-index:2; }
+.tail-error button { border:none; color:var(--brand-600); background:transparent; cursor:pointer; }
 .tail-loading,
 .tail-error {
   display: flex;
@@ -937,19 +1010,18 @@ watch(
   color: var(--danger-500, #f56c6c);
 }
 
+@media (max-width: 380px) {
+  .feed-toolbar { padding:6px; }
+  .feed-toolbar-actions, .quick-actions { gap:2px; }
+  .feed-switch button { padding:6px; }
+  .quick-actions button { font-size:12px; gap:2px; }
+}
+@media (max-height: 500px) {
+  .feed-status, .feed-meta-row, .feed-item-author { display:none; }
+  .feed-overlay { padding-top:10px; padding-bottom:6px; }
+  .feed-item-title, .quick-actions, .feed-open { margin-top:2px; }
+}
 @media (max-width: 1023px) {
-  .feed-toolbar {
-    padding: 8px 10px 0;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-
-  .feed-toolbar-actions {
-    width: 100%;
-    justify-content: space-between;
-  }
-
   .feed-card {
     scroll-snap-stop: always;
   }

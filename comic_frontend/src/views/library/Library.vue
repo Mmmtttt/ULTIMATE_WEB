@@ -189,6 +189,11 @@
           :lists="availableLists"
           :is-video-mode="isVideoMode"
         />
+        <div class="filter-panel__footer">
+          <van-button block plain type="primary" @click="openSmartListSaveDialog">
+            保存为智能清单
+          </van-button>
+        </div>
       </div>
     </van-popup>
 
@@ -236,13 +241,22 @@
       :items="orderEditorItems"
       @save="saveCustomOrder"
     />
+
+    <van-dialog
+      v-model:show="showSmartListDialog"
+      title="保存为智能清单"
+      show-cancel-button
+      :before-close="beforeSaveSmartList"
+    >
+      <van-field v-model="smartListName" label="名称" placeholder="例如：待读高分漫画" maxlength="40" />
+    </van-dialog>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { useModeStore, useComicStore, useVideoStore, useTagStore, useListStore, useImportTaskStore, useRuntimeStore, useConfigStore } from '@/stores'
+import { useModeStore, useComicStore, useVideoStore, useTagStore, useListStore, useImportTaskStore, useRuntimeStore, useConfigStore, useAuthStore } from '@/stores'
 import { uiStateApi } from '@/api'
 import MediaGrid from '@/components/common/MediaGrid.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
@@ -269,6 +283,7 @@ import {
   saveBrowseState,
   toggleSelectAll,
 } from '@/utils'
+import { loadSmartLists, saveSmartList } from '@/utils/smartLists'
 
 const router = useRouter()
 const route = useRoute()
@@ -280,6 +295,7 @@ const listStore = useListStore()
 const importTaskStore = useImportTaskStore()
 const runtimeStore = useRuntimeStore()
 const configStore = useConfigStore()
+const authStore = useAuthStore()
 const { isDesktop } = useDevice()
 
 // State
@@ -290,6 +306,8 @@ const showViewModeSheet = ref(false)
 const showBatchTaskSheet = ref(false)
 const showBatchListPopup = ref(false)
 const showCustomOrderEditor = ref(false)
+const showSmartListDialog = ref(false)
+const smartListName = ref('')
 const isManageMode = ref(false)
 const selectedIds = ref([])
 const selectedItemMap = ref({})
@@ -577,6 +595,7 @@ const emptyDescription = computed(() => {
 
 const menuActions = [
   { text: '全网搜索', icon: 'search' },
+  { text: '保存为智能清单', icon: 'bookmark-o' },
   { text: '批量管理', icon: 'setting-o' },
   { text: '刷新列表', icon: 'replay' }
 ]
@@ -771,6 +790,10 @@ function goToSearch() {
 }
 
 async function onMenuSelect(action) {
+  if (action.text === '保存为智能清单') {
+    openSmartListSaveDialog()
+    return
+  }
   if (action.text === '全网搜索') {
     goToSearch()
     return
@@ -778,6 +801,37 @@ async function onMenuSelect(action) {
   if (action.text === '批量管理') isManageMode.value = true
   if (action.text === '刷新列表') {
     await initializePage(true)
+  }
+}
+
+function openSmartListSaveDialog() {
+  smartListName.value = ''
+  showSmartListDialog.value = true
+}
+
+async function beforeSaveSmartList(action) {
+  if (action !== 'confirm') return true
+  const name = String(smartListName.value || '').trim()
+  if (!name) {
+    showToast('请输入智能清单名称')
+    return false
+  }
+  try {
+    await saveSmartList(authStore.mode, uiStateClientId, {
+      name,
+      source: 'library',
+      contentType: isVideoMode.value ? 'video' : 'comic',
+      state: buildPersistedStatePayload() || {
+        searchKeyword: '', includeTags: [], excludeTags: [], selectedAuthors: [],
+        selectedListIds: [], minScore: 0, unreadOnly: false,
+      },
+    })
+    showToast('智能清单已保存')
+    smartListName.value = ''
+    return true
+  } catch (error) {
+    showToast(error?.message || '保存智能清单失败')
+    return false
   }
 }
 
@@ -1078,6 +1132,24 @@ async function initializePage(force = false) {
   const currentVersion = ++initVersion.value
   pageWatchReady.value = false
   await restoreViewState()
+  const smartListId = String(route.query.smartListId || '').trim()
+  if (smartListId) {
+    try {
+      const smartList = (await loadSmartLists(authStore.mode, uiStateClientId))
+        .find((item) => String(item?.id) === smartListId)
+      if (smartList?.source === 'library' && smartList.contentType === (isVideoMode.value ? 'video' : 'comic')) {
+        suppressSearchStateWatch.value = true
+        try {
+          applySmartListState(smartList.state)
+        } finally {
+          suppressSearchStateWatch.value = false
+        }
+        router.replace({ query: { ...route.query, smartListId: undefined } })
+      }
+    } catch (error) {
+      showToast('读取智能清单失败')
+    }
+  }
   if (route.query.author) {
     selectedAuthors.value = [route.query.author]
   }
@@ -1093,11 +1165,29 @@ async function initializePage(force = false) {
   pageWatchReady.value = true
 }
 
+function applySmartListState(state = {}) {
+  searchKeyword.value = String(state.searchKeyword || '').trim()
+  includeTags.value = Array.isArray(state.includeTags) ? [...state.includeTags] : []
+  excludeTags.value = Array.isArray(state.excludeTags) ? [...state.excludeTags] : []
+  selectedAuthors.value = Array.isArray(state.selectedAuthors) ? [...state.selectedAuthors] : []
+  selectedListIds.value = Array.isArray(state.selectedListIds) ? [...state.selectedListIds] : []
+  minScore.value = Number(state.minScore) > 0 ? Number(state.minScore) : 0
+  unreadOnly.value = Boolean(state.unreadOnly)
+  currentSortField.value = isSortFieldSupported(state.sortField) ? String(state.sortField || '').trim() : ''
+  currentSortOrder.value = normalizeSortOrder(state.sortOrder)
+  currentStore.value.setSortState?.(currentSortField.value || null, currentSortOrder.value)
+  currentPage.value = 1
+}
+
 // Lifecycle
 watch(() => modeStore.currentMode, async () => {
   clearSelection()
   isManageMode.value = false
   await initializePage(false)
+})
+
+watch(() => route.query.smartListId, async (nextId, previousId) => {
+  if (nextId !== previousId && nextId) await initializePage(false)
 })
 
 watch(() => route.query.author, async (newAuthor) => {
@@ -1332,7 +1422,15 @@ onMounted(async () => {
 
 .filter-panel :deep(.advanced-filter) {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+}
+
+.filter-panel__footer {
+  flex: 0 0 auto;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-1);
 }
 
 .filter-panel :deep(.van-nav-bar) {

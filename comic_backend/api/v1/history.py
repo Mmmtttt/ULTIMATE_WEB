@@ -1,5 +1,6 @@
 from flask import Blueprint, jsonify, request
 
+from application.history_position_app_service import HistoryPositionAppService
 from application.reading_history_app_service import ReadingHistoryAppService
 from infrastructure.logger import error_logger
 
@@ -41,4 +42,37 @@ def record_visit():
         return error_response(400, result.message)
     except Exception as exc:
         error_logger.error(f"写入阅读记录接口失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+position_service = HistoryPositionAppService()
+
+
+@history_bp.route("/positions", methods=["GET"])
+def list_positions():
+    try:
+        result = position_service.list_positions(
+            request.args.get("content_type"),
+            request.args.get("kind"),
+            request.args.get("source", ""),
+            request.args.get("content_id", ""),
+        )
+        if result.success:
+            return success_response(result.data)
+        return error_response(400, result.message)
+    except Exception as exc:
+        error_logger.error(f"读取书签/续看接口失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+@history_bp.route("/positions", methods=["POST", "DELETE"])
+def mutate_position():
+    try:
+        data = request.get_json(silent=True) or {}
+        result = position_service.save_position(data) if request.method == "POST" else position_service.remove_position(data)
+        if result.success:
+            return success_response(result.data)
+        return error_response(400, result.message)
+    except Exception as exc:
+        error_logger.error(f"修改书签/续看接口失败: {exc}")
         return error_response(500, "服务器内部错误")

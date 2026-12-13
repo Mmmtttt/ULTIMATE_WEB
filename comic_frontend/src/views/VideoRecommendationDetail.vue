@@ -32,6 +32,11 @@
             ref="videoPlayer"
             controls
             class="video-element"
+            @timeupdate="onMainVideoTimeUpdate"
+            @playing="onMainVideoPlaying"
+            @pause="onMainVideoPause"
+            @loadedmetadata="onMainVideoMetadata"
+            @ended="onMainVideoEnded"
             @error="handlePlayerElementError"
           ></video>
         </div>
@@ -73,9 +78,9 @@
           </div>
         </div>
       </div>
-      
+
       <!-- 封面预览 -->
-      <div v-else class="video-preview" @click="loadPlayUrls">
+      <div v-else class="video-preview" @click="startDefaultPlayback">
         <div class="cover-container">
           <van-image 
             v-if="preferredCoverUrl"
@@ -98,6 +103,17 @@
           <span class="play-text">点击播放</span>
         </div>
       </div>
+
+      <VideoPositionPanel
+        v-if="videoPositions.bookmarks.value.length || videoPositions.resumePosition.value || mainVideoHasPlayed"
+        :bookmarks="videoPositions.bookmarks.value"
+        :resume-position="videoPositions.resumePosition.value"
+        :current-time="mainVideoTime"
+        :playing="mainVideoReady"
+        @add="videoPositions.addBookmark"
+        @jump="jumpToVideoPosition"
+        @remove="videoPositions.removeBookmark"
+      />
 
       <div v-if="detailEpisodeList.length > 1" class="episode-section">
         <div class="episode-section-header">
@@ -481,7 +497,9 @@ import { useVideoRecommendationStore, useListStore, useActorStore } from '@/stor
 import { tagApi } from '@/api/tag'
 import { historyApi } from '@/api/history'
 import { EmptyState } from '@/components'
+import VideoPositionPanel from '@/components/video/VideoPositionPanel.vue'
 import { useDevice } from '@/composables/useDevice'
+import { useDetailPlayback } from '@/composables/useVideoPositions'
 import { copyTextToClipboard } from '@/runtime/browser'
 import { applyListMembershipChanges, buildListChangeMessage, getCoverUrl } from '@/utils'
 import { toBackendUrl } from '@/utils/url'
@@ -563,6 +581,19 @@ const actions = computed(() => {
 })
 
 const recommendationId = computed(() => route.params.id)
+const {
+  mainVideoTime, mainVideoReady, mainVideoHasPlayed, videoPositions,
+  beginPartSwitch, onMainVideoPlaying, onMainVideoTimeUpdate, onMainVideoPause,
+  onMainVideoMetadata, onMainVideoEnded, jumpToVideoPosition, startDefaultPlayback, startRoutePlayback
+} = useDetailPlayback({
+  contentId: recommendationId,
+  source: 'preview',
+  player: videoPlayer,
+  episodeIndex: () => currentEpisodeIndex.value,
+  episodes: () => detailEpisodeList.value,
+  loadPlayUrls,
+  playEpisode
+})
 
 const isFavoritedVideo = computed(() => {
   return listStore.isFavoritedVideo(recommendation.value)
@@ -1012,6 +1043,8 @@ async function loadVideo() {
   ]).catch((error) => {
     console.warn('加载附加数据失败:', error)
   })
+
+  await startRoutePlayback(route.query)
 }
 
 function recordReadingHistory(detail) {
@@ -1649,6 +1682,8 @@ async function playStream(stream) {
   const absoluteUrl = toBackendUrl(url) || url
 
   console.log('播放URL:', absoluteUrl)
+
+  beginPartSwitch()
   
   // 销毁之前的 HLS 实例
   if (hls.value) {

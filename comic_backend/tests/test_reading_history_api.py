@@ -32,10 +32,27 @@ class FakeHistoryService:
         return ServiceResult.ok(self.visit_payload)
 
 
+class FakePositionService:
+    def __init__(self):
+        self.payload = None
+
+    def list_positions(self, content_type, kind, source, content_id):
+        return ServiceResult.ok({"items": []})
+
+    def save_position(self, payload):
+        self.payload = payload
+        return ServiceResult.ok(payload)
+
+    def remove_position(self, payload):
+        self.payload = payload
+        return ServiceResult.ok({"removed": True})
+
+
 def create_client(monkeypatch):
     app = Flask(__name__)
     fake_service = FakeHistoryService()
     monkeypatch.setattr(history_module, "history_service", fake_service)
+    monkeypatch.setattr(history_module, "position_service", FakePositionService())
     app.register_blueprint(history_bp, url_prefix="/api/v1/history")
     return app.test_client(), fake_service
 
@@ -67,3 +84,15 @@ def test_history_visit_api_accepts_content_id(monkeypatch):
         "content_id": "c1",
         "source": "preview",
     }
+
+
+def test_positions_api_supports_get_post_delete(monkeypatch):
+    client, _ = create_client(monkeypatch)
+    get_response = client.get("/api/v1/history/positions?content_type=video&kind=resume&source=local")
+    post_response = client.post("/api/v1/history/positions", json={"kind": "resume"})
+    delete_response = client.delete("/api/v1/history/positions", json={"kind": "resume"})
+
+    assert get_response.status_code == 200
+    assert get_response.get_json()["data"] == {"items": []}
+    assert post_response.get_json()["code"] == 200
+    assert delete_response.get_json()["data"] == {"removed": True}

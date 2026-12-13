@@ -80,8 +80,11 @@ test("random feed supports refresh, infinite loading, and button-only detail nav
     ),
   ).toBeTruthy();
 
-  const beforeCount = await page.getByTestId("random-feed-card").count();
   const scroller = page.getByTestId("random-feed-scroller");
+  // The session refresh and the first page are separate requests.
+  await expect(scroller).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByTestId("random-feed-card").first()).toBeVisible();
+  const beforeCount = await page.getByTestId("random-feed-card").count();
   await scroller.evaluate((node) => {
     node.scrollTop = node.scrollHeight;
   });

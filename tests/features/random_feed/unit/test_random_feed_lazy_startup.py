@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import sys
+import time
 from pathlib import Path
 
 
@@ -80,3 +81,211 @@ def test_random_feed_local_comics_prefer_catalog_index(monkeypatch):
     assert candidates[0].content_id == "COMIC_FROM_INDEX"
     assert candidates[0].author == "Index Author"
     assert candidates[0].tag_ids == ["tag_index"]
+
+
+def test_random_feed_filters_tags_lists_unread_and_hidden_ids(monkeypatch):
+    from application.random_feed_service import FeedWorkCandidate, RandomFeedService
+
+    service = RandomFeedService()
+    candidates = [
+        FeedWorkCandidate("comic", "local", "one", "One", "", 8, ["action", "drama"], 20, 1),
+        FeedWorkCandidate("comic", "local", "two", "Two", "", 9, ["action"], 20, 2),
+        FeedWorkCandidate("comic", "preview", "three", "Three", "", 7, ["action", "drama"], 20, 1),
+    ]
+    monkeypatch.setattr(
+        service,
+        "_load_list_membership",
+        lambda _mode, _ids: {("local", "one"): {"reading"}, ("preview", "three"): {"reading"}},
+    )
+
+    result = service._filter_candidates(
+        candidates,
+        "comic",
+        {
+            "list_id": "reading",
+            "include_tags": ["action", "drama"],
+            "exclude_tags": ["blocked"],
+            "unread_only": True,
+            "hidden_ids": ["three"],
+        },
+    )
+
+    assert [candidate.content_id for candidate in result] == ["one"]
+
+
+def test_random_feed_recent_dedup_rotates_and_never_empties_small_pool():
+    from application.random_feed_service import FeedSession, FeedWorkCandidate, PureRandomWeightStrategy, RandomFeedService
+
+    service = RandomFeedService()
+    candidates = [
+        FeedWorkCandidate("comic", "local", "one", "One", "", 8, total_units=12),
+        FeedWorkCandidate("comic", "local", "two", "Two", "", 8, total_units=12),
+    ]
+    session = FeedSession("s", "comic", "pure_random_v1", 3, time.time(), 0, candidates, random.Random(3))
+    service._sessions["s"] = session
+    service.register_strategy("pure_random_v1", PureRandomWeightStrategy)
+
+    first_batch = service.next_items("s", 2)["items"]
+    second_batch = service.next_items("s", 2)["items"]
+
+    assert len(first_batch) == len(second_batch) == 2
+    assert len({item["content_id"] for item in first_batch}) == 2
+    assert len({item["content_id"] for item in second_batch}) == 2
+    assert first_batch[-1]["content_id"] != second_batch[0]["content_id"]
+    assert isinstance(session.recent_keys, set)
+
+
+def test_video_unread_filter_uses_resume_and_legacy_progress(monkeypatch):
+    from application.random_feed_service import FeedWorkCandidate, RandomFeedService
+
+    service = RandomFeedService()
+    candidates = [
+        FeedWorkCandidate("video", "local", "resumed", "Resumed", "", 5, current_unit=1),
+        FeedWorkCandidate("video", "local", "untracked", "Untracked", "", 5, current_unit=99),
+        FeedWorkCandidate("video", "preview", "resumed", "Preview copy", "", 5, current_unit=1),
+        FeedWorkCandidate("video", "local", "flagged", "Flagged read", "", 5, current_unit=1, already_read=True),
+    ]
+    monkeypatch.setattr(service, "_load_list_membership", lambda _mode, _ids: {})
+    monkeypatch.setattr(service, "_load_video_resume_keys", lambda: {("local", "resumed")})
+
+    result = service._filter_candidates(
+        candidates,
+        "video",
+        {"unread_only": True},
+    )
+
+    assert [(candidate.source, candidate.content_id) for candidate in result] == [
+        ("preview", "resumed"),
+    ]
+
+
+def test_video_resume_lookup_queries_both_sources(monkeypatch):
+    from application import history_position_app_service
+    from application.random_feed_service import RandomFeedService
+
+    calls = []
+
+    class FakeHistoryService:
+        def watched_video_keys(self):
+            calls.append("watched_video_keys")
+            return {("local", "local-id"), ("preview", "preview-id")}
+
+        def list_positions(self, *_args, **_kwargs):
+            raise AssertionError("random feed should use the batch resume-key lookup")
+
+    monkeypatch.setattr(history_position_app_service, "HistoryPositionAppService", FakeHistoryService)
+
+    keys = RandomFeedService()._load_video_resume_keys()
+
+    assert calls == ["watched_video_keys"]
+    assert keys == {("local", "local-id"), ("preview", "preview-id")}
+
+
+def test_preview_comic_total_pages_covers_highest_cached_page(monkeypatch):
+    from types import SimpleNamespace
+
+    from application.random_feed_service import RandomFeedService
+    from infrastructure.persistence.catalog_index import CatalogIndex
+    from infrastructure.recommendation_cache_manager import recommendation_cache_manager
+
+    monkeypatch.setattr(CatalogIndex, "load_feed_candidates", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(recommendation_cache_manager, "is_cached", lambda _recommendation_id: True)
+    monkeypatch.setattr(
+        recommendation_cache_manager,
+        "get_cached_pages",
+        lambda _recommendation_id: [2, 8],
+    )
+    service = RandomFeedService()
+    service._recommendation_repo.get_all = lambda: [SimpleNamespace(
+        is_deleted=False,
+        id="CA_GAPPED",
+        title="Gapped cache",
+        author="",
+        score=8,
+        tag_ids=[],
+        total_page=0,
+        current_page=1,
+    )]
+
+    candidates = service._build_comic_candidates()
+
+    assert len(candidates) == 1
+    assert candidates[0].page_numbers == [2, 8]
+    assert candidates[0].total_units == 8
+
+
+def test_favorite_membership_uses_index_media_type_source_and_payload_id(monkeypatch):
+    from application.random_feed_service import RandomFeedService
+    from infrastructure.persistence.catalog_index import CatalogIndex
+
+    monkeypatch.setattr(
+        CatalogIndex,
+        "load_list_members",
+        lambda _self, _list_id: [
+            {"media_type": "video", "source": "local", "payload": {"id": "same"}},
+            {"media_type": "comic", "source": "local", "payload": {"id": "same"}},
+            {"media_type": "comic", "source": "preview", "payload": {"id": "preview-id"}},
+            {"media_type": "comic", "source": "preview", "payload": {"content_id": "wrong-key"}},
+        ],
+    )
+    service = RandomFeedService()
+
+    membership = service._load_list_membership("comic", {"list_favorites_comic"})
+
+    assert membership == {
+        ("local", "same"): {"list_favorites_comic"},
+        ("preview", "preview-id"): {"list_favorites_comic"},
+    }
+
+
+def test_random_feed_item_metadata_and_preview_adjacent_pages():
+    from application.random_feed_service import FeedWorkCandidate, RandomFeedService
+
+    service = RandomFeedService()
+    candidate = FeedWorkCandidate(
+        mode="comic",
+        source="preview",
+        content_id="CA_META",
+        title="Preview",
+        author="",
+        score=8,
+        total_units=50,
+        page_numbers=list(range(1, 51, 2)),
+        list_ids=["list_favorites_comic"],
+    )
+
+    item = service._materialize_item(candidate, random.Random(2))
+
+    assert item["is_favorite"] is True
+    assert item["total_pages"] == 50
+    assert item["page_num"] not in item["adjacent_pages"]
+    assert len(item["adjacent_pages"]) <= 20
+
+
+def test_clips_mode_allows_local_video_without_images(monkeypatch):
+    from application.random_feed_service import RandomFeedService
+
+    service = RandomFeedService()
+    monkeypatch.setattr(service._video_repo, "get_all", lambda: [
+        type("VideoStub", (), {
+            "is_deleted": False,
+            "id": "VIDEO_NO_COVER",
+            "title": "No cover",
+            "creator": "",
+            "score": 4,
+            "tag_ids": [],
+            "total_units": 1,
+            "current_unit": 1,
+            "cover_path_local": "",
+            "thumbnail_images_local": [],
+            "cover_path": "",
+            "thumbnail_images": [],
+            "list_ids": [],
+        })(),
+    ])
+    monkeypatch.setattr(service._video_recommendation_repo, "get_all", lambda: [])
+
+    assert service._build_video_candidates() == []
+    candidates = service._build_video_candidates(allow_clips=True)
+    assert len(candidates) == 1
+    assert service._materialize_item(candidates[0], random.Random(1))["image_url"] == ""

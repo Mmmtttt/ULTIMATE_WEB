@@ -134,7 +134,7 @@
     </div>
     
     <!-- 底部控制栏 -->
-    <div v-if="showMenu" class="control-bar">
+    <div v-show="showMenu" class="control-bar">
       <div class="progress-section">
         <span class="page-indicator">{{ Math.round(currentPage) }} / {{ totalPage }}</span>
         <div class="progress-slider-container">
@@ -151,6 +151,18 @@
           <div class="progress-fill" :style="{ width: (currentPage / totalPage) * 100 + '%' }"></div>
         </div>
       </div>
+      <ReaderHistoryControls
+        ref="readerHistory"
+        :content-id="recommendationId"
+        source="preview"
+        :page="originalPage(currentPage)"
+        :total="originalTotal"
+        :chapter="hasRealChapters ? activeChapterTitle : ''"
+        :enabled="true"
+        :visible="showMenu"
+        :teleport-target="readerRoot"
+        @jump="jumpToBookmark"
+      />
       <div class="actions">
         <van-button size="small" @click="prevPage">上一页</van-button>
         <van-button size="small" @click="togglePageMode" class="mode-btn">
@@ -169,7 +181,10 @@ import { useReaderLayout } from '@/composables/useReaderLayout'
 import { useRoute } from 'vue-router'
 import { useRecommendationStore, useConfigStore } from '@/stores'
 import { recommendationApi } from '@/api/recommendation'
+import ReaderHistoryControls from '@/components/reader/ReaderHistoryControls.vue'
+import { showToast } from 'vant'
 import {
+  buildReaderSegments,
   calculateLoadSequence,
   clampPage,
   getAdaptiveMaxConcurrent,
@@ -217,11 +232,15 @@ const leftRightContainer = ref(null)
 const upDownContainer = ref(null)
 const readerContent = ref(null)
 const sliderPage = ref(1)
+const readerHistory = ref(null)
 
 const downloadProgress = ref('')
 const isCached = ref(false)
 const declaredTotalPage = ref(0)
-const cachedPageSet = ref(new Set())
+// The scroller uses dense slots; links and persisted positions use original page numbers.
+const cachedNumbers = ref([])
+const originalPage = slot => cachedNumbers.value[slot - 1] || slot
+const originalTotal = computed(() => Math.max(declaredTotalPage.value, cachedNumbers.value.at(-1) || 0))
 const activeDownloadInProgress = ref(false)
 const deferredRestorePage = ref(null)
 
@@ -323,6 +342,28 @@ let lastObservedScrollPosition = 0
 let lastSinglePageDirection = 0
 
 const recommendationId = computed(() => route.params.id)
+const previewSegments = computed(() => buildReaderSegments(
+  originalTotal.value,
+  recommendationStore.currentRecommendation?.chapters || []
+))
+const hasRealChapters = computed(() => previewSegments.value.length > 1)
+const activeChapterTitle = computed(() => {
+  const page = originalPage(currentPage.value)
+  const segment = previewSegments.value.find(item =>
+    page >= item.start_page && page <= item.end_page
+  )
+  return segment?.title || ''
+})
+const jumpToBookmark = async (position) => {
+  const page = Math.max(1, Math.trunc(Number(position) || 1))
+  const slot = cachedNumbers.value.indexOf(page) + 1
+  if (!slot) {
+    if (activeDownloadInProgress.value) deferredRestorePage.value = page
+    showToast(activeDownloadInProgress.value ? '正在准备书签页' : '书签页尚未缓存，请在详情页检查更新')
+    return
+  }
+  await jumpToPage(slot, false, { reason: 'bookmark' })
+}
 
 const activeContainer = computed(() =>
   pageMode.value === 'left_right' ? leftRightContainer.value : upDownContainer.value
@@ -513,7 +554,7 @@ const updateDownloadProgressText = (cachedCount, totalCount, running = false) =>
 
 const applyCachedPages = (cachedPages) => {
   const normalized = normalizePageList(cachedPages, declaredTotalPage.value)
-  cachedPageSet.value = new Set(normalized)
+  cachedNumbers.value = normalized
 
   if (!recommendationId.value) {
     images.value = []
@@ -539,9 +580,8 @@ const applyCachedPages = (cachedPages) => {
 
 const tryApplyDeferredRestorePage = async () => {
   if (deferredRestorePage.value == null || totalPage.value <= 0) return
-  if (totalPage.value < deferredRestorePage.value) return
-
-  const target = clampPage(deferredRestorePage.value, totalPage.value)
+  const target = cachedNumbers.value.indexOf(deferredRestorePage.value) + 1
+  if (!target) return
   deferredRestorePage.value = null
   await jumpToPage(target, false)
 }
@@ -596,8 +636,8 @@ const waitForFirstCachedPage = async (timeoutMs = 30000) => {
 const startCacheDownloadToCompletion = () => {
   activeDownloadInProgress.value = true
   updateDownloadProgressText(
-    cachedPageSet.value.size,
-    declaredTotalPage.value || cachedPageSet.value.size,
+    cachedNumbers.value.length,
+    originalTotal.value,
     true
   )
   clearCacheStatusPolling()
@@ -940,7 +980,7 @@ const estimatePageFromScroll = (container) => {
 
 const flushProgressSave = async (page) => {
   if (!recommendationId.value || totalPage.value <= 0) return
-  const safePage = clampPage(page, totalPage.value)
+  const safePage = originalPage(clampPage(page, totalPage.value))
   if (safePage === lastSavedPage.value) return
 
   try {
@@ -987,6 +1027,7 @@ const commitReadingPage = (page, immediateProgress = false) => {
   }
 
   scheduleProgressSave(safePage, immediateProgress)
+  if (deferredRestorePage.value == null) readerHistory.value?.recordResume(originalPage(safePage))
   return safePage
 }
 
@@ -1035,9 +1076,6 @@ const rebuildLoadQueue = (centerPage) => {
 
   const nextQueue = []
   for (const pageNum of sequence) {
-    if (cachedPageSet.value.size > 0 && !cachedPageSet.value.has(pageNum)) {
-      continue
-    }
     if (loadedPages.value.has(pageNum) || loadingPages.value.has(pageNum)) {
       continue
     }
@@ -1136,7 +1174,7 @@ const startRestoreBootstrap = (duration = 2200) => {
 const bootstrapReaderAtPage = async (initialPage) => {
   const page = writeDisplayedPage(initialPage)
   lastCommittedPage.value = page
-  lastSavedPage.value = page
+  lastSavedPage.value = originalPage(page)
   startRestoreBootstrap()
   preloadImages(page)
   loading.value = false
@@ -1166,7 +1204,7 @@ const loadImages = async () => {
   activeDownloadInProgress.value = false
   isCached.value = false
   declaredTotalPage.value = 0
-  cachedPageSet.value = new Set()
+  cachedNumbers.value = []
   images.value = []
   totalPage.value = 0
   loadedPages.value = new Set()
@@ -1179,7 +1217,7 @@ const loadImages = async () => {
     const desiredPage =
       Number.isFinite(routePage) && routePage > 0
         ? routePage
-        : recommendation?.current_page || 1
+        : Number(recommendation?.current_page) || 1
     declaredTotalPage.value = normalizePageCount(recommendation?.total_page || 0)
 
     const initialStatus = await refreshCacheStatus()
@@ -1188,12 +1226,10 @@ const loadImages = async () => {
     if (initialStatus.cachedPages.length > 0) {
       const hasPartialCache =
         declaredTotalPage.value > 0 && initialStatus.cachedPages.length < declaredTotalPage.value
-      let initialPage = clampPage(desiredPage, totalPage.value)
-      if (desiredPage > totalPage.value) {
-        deferredRestorePage.value = desiredPage
-        initialPage = totalPage.value
-      }
-      await bootstrapReaderAtPage(initialPage)
+      const slot = cachedNumbers.value.indexOf(desiredPage) + 1
+      const nextSlot = cachedNumbers.value.findIndex(page => page > desiredPage) + 1
+      await bootstrapReaderAtPage(slot || nextSlot || totalPage.value)
+      if (!slot && routePage > 0) showToast('目标页未缓存，已打开相邻缓存页')
       downloadProgress.value = hasPartialCache
         ? `缓存不完整：已缓存 ${initialStatus.cachedPages.length}/${declaredTotalPage.value} 页，可在详情页点击检查更新补齐`
         : ''
@@ -1208,13 +1244,9 @@ const loadImages = async () => {
       throw new Error('empty cache pages')
     }
 
-    let initialPage = clampPage(desiredPage, totalPage.value)
-    if (desiredPage > totalPage.value) {
-      deferredRestorePage.value = desiredPage
-      initialPage = totalPage.value
-    }
-
-    await bootstrapReaderAtPage(initialPage)
+    const slot = cachedNumbers.value.indexOf(desiredPage) + 1
+    if (!slot) deferredRestorePage.value = desiredPage
+    await bootstrapReaderAtPage(slot || totalPage.value)
     updateDownloadProgressText(totalPage.value, declaredTotalPage.value || totalPage.value, true)
     void tryApplyDeferredRestorePage()
   } catch (err) {
@@ -1314,6 +1346,7 @@ const handleScroll = () => {
 }
 
 const flushProgressBeforeLeave = () => {
+  readerHistory.value?.flushResume()
   if (saveProgressTimer) {
     clearTimeout(saveProgressTimer)
     saveProgressTimer = null
@@ -2487,8 +2520,9 @@ onUnmounted(() => {
 }
 
 @media (max-width: 768px) {
+  .control-bar { gap: 7px; padding: 8px; }
   .actions {
-    gap: 6px;
+    gap: 5px;
   }
   
   .actions .van-button {

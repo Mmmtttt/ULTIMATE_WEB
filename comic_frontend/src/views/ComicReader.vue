@@ -128,7 +128,7 @@
     </div>
     
     <!-- 底部控制栏 -->
-    <div v-if="showMenu" class="control-bar">
+    <div v-show="showMenu" class="control-bar">
       <!-- 章节导航（仅多章节时显示，位于 slider 上方） -->
       <div v-if="hasRealChapters" class="chapter-nav">
         <van-button size="small" :disabled="!canGoPrevChapter" @click="switchChapter(activeChapterIndex - 1)">上一章</van-button>
@@ -151,6 +151,18 @@
           <div class="progress-fill" :style="{ width: (displayCurrentPage / displayTotalPage) * 100 + '%' }"></div>
         </div>
       </div>
+      <ReaderHistoryControls
+        ref="readerHistory"
+        :content-id="comicId"
+        source="local"
+        :page="currentPage"
+        :total="totalPage"
+        :chapter="hasRealChapters ? activeChapterTitle : ''"
+        :enabled="!isThirdPartyMode"
+        :visible="showMenu"
+        :teleport-target="readerRoot"
+        @jump="jumpToBookmark"
+      />
       <div class="actions">
         <van-button size="small" @click="prevPage">上一页</van-button>
         <van-button size="small" @click="togglePageMode" class="mode-btn">
@@ -169,6 +181,7 @@ import { useReaderLayout } from '@/composables/useReaderLayout'
 import { useRoute } from 'vue-router'
 import { useComicStore, useConfigStore } from '@/stores'
 import { comicApi } from '@/api'
+import ReaderHistoryControls from '@/components/reader/ReaderHistoryControls.vue'
 import { buildImageUrl } from '@/api/image'
 import {
   buildReaderSegments,
@@ -223,6 +236,7 @@ const leftRightContainer = ref(null)
 const upDownContainer = ref(null)
 const readerContent = ref(null)
 const sliderPage = ref(1)
+const readerHistory = ref(null)
 
 // 章节相关：segments 仅当存在多章时非空，驱动「章节视图」与懒加载窗口
 const segments = ref([])
@@ -344,6 +358,17 @@ let lastObservedScrollPosition = 0
 let lastSinglePageDirection = 0
 
 const comicId = computed(() => route.params.id)
+const jumpToBookmark = async (position) => {
+  const page = clampPage(Number(position), totalPage.value)
+  if (segments.value.length > 1) {
+    const chapterIndex = resolveSegmentByGlobalPage(segments.value, page)
+    if (chapterIndex >= 0 && chapterIndex !== activeChapterIndex.value) {
+      activeChapterIndex.value = chapterIndex
+      await nextTick()
+    }
+  }
+  await jumpToPage(page, false)
+}
 
 const activeContainer = computed(() =>
   pageMode.value === 'left_right' ? leftRightContainer.value : upDownContainer.value
@@ -853,6 +878,7 @@ const commitReadingPage = (page, immediateProgress = false) => {
 
   if (!isThirdPartyMode.value) {
     scheduleProgressSave(safePage, immediateProgress)
+    readerHistory.value?.recordResume(safePage)
   }
   return safePage
 }
@@ -1303,6 +1329,7 @@ const handleScroll = () => {
 
 const flushProgressBeforeLeave = () => {
   if (isThirdPartyMode.value) return
+  readerHistory.value?.flushResume()
   if (saveProgressTimer) {
     clearTimeout(saveProgressTimer)
     saveProgressTimer = null
@@ -2481,8 +2508,9 @@ onUnmounted(() => {
 }
 
 @media (max-width: 768px) {
+  .control-bar { gap: 7px; padding: 8px; }
   .actions {
-    gap: 6px;
+    gap: 5px;
   }
   
   .actions .van-button {

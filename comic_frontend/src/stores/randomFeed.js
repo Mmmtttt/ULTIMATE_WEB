@@ -8,6 +8,8 @@ function normalizeMode(mode) {
 
 const EMPTY_STATE = () => ({
   sessionId: '',
+  filters: {},
+  favoriteChanges: {},
   items: [],
   loading: false,
   loadingMore: false,
@@ -56,7 +58,7 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
 
     patchState(key, { loading: true, error: '' })
     try {
-      const response = await feedApi.createSession(key)
+      const response = await feedApi.createSession(key, '', current.filters)
       if (response.code !== 200 || !response.data?.session_id) {
         throw new Error(response.msg || '创建随机流会话失败')
       }
@@ -81,18 +83,20 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
     }
   }
 
-  async function refreshSequence(mode) {
+  async function refreshSequence(mode, filters = getState(mode).filters) {
     const key = normalizeMode(mode)
     const current = getState(key)
 
     patchState(key, { loading: true, error: '' })
     try {
-      const response = await feedApi.refreshSession(current.sessionId, key)
+      const response = await feedApi.refreshSession(current.sessionId, key, '', filters)
       if (response.code !== 200 || !response.data?.session_id) {
         throw new Error(response.msg || '刷新随机序列失败')
       }
 
       patchState(key, {
+        filters,
+        favoriteChanges: {},
         sessionId: response.data.session_id,
         items: [],
         ready: true,
@@ -111,6 +115,14 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
     }
   }
 
+  function setFavorite(item, value) {
+    const state = getState(item.mode)
+    state.favoriteChanges[item.source + ':' + item.content_id] = value
+    for (const card of state.items) {
+      if (card.content_id === item.content_id && card.source === item.source) card.is_favorite = value
+    }
+  }
+
   async function loadMore(mode, limit = 16) {
     const key = normalizeMode(mode)
     const current = getState(key)
@@ -123,20 +135,28 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
       sessionId = await ensureSession(key)
     }
 
+    // Refresh can reuse the same server session id, but always replaces the sequence.
+    const sequence = getState(key).items
     patchState(key, { loadingMore: true, error: '' })
     try {
       const response = await feedApi.getItems(sessionId, limit)
+      if (getState(key).items !== sequence) return []
       if (response.code !== 200) {
         throw new Error(response.msg || '加载随机流失败')
       }
       const newItems = Array.isArray(response.data?.items) ? response.data.items : []
+      for (const card of newItems) {
+        const favorite = getState(key).favoriteChanges[card.source + ':' + card.content_id]
+        if (favorite !== undefined) card.is_favorite = favorite
+      }
       patchState(key, {
-        items: current.items.concat(newItems),
+        items: sequence.concat(newItems),
         loadingMore: false,
         ready: true
       })
       return getState(key).items
     } catch (error) {
+      if (getState(key).items !== sequence) return []
       patchState(key, {
         loadingMore: false,
         error: error?.message || '加载随机流失败'
@@ -162,6 +182,7 @@ export const useRandomFeedStore = defineStore('randomFeed', () => {
     stateByMode,
     getState,
     getItems,
+    setFavorite,
     resetModeState,
     ensureSession,
     refreshSequence,

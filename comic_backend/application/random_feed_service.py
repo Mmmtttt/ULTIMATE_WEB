@@ -5,8 +5,10 @@ import random
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Sequence
+from datetime import datetime, timezone
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Sequence, Set
 
 from core.constants import COVER_DIR, DATA_DIR
 from domain.comic.entity import Comic
@@ -79,6 +81,17 @@ def _clean_str_list(value) -> List[str]:
     return result
 
 
+def _has_explicit_read_flag(entity) -> bool:
+    for name in ("is_read", "is_watched", "watched"):
+        value = getattr(entity, name, False)
+        if isinstance(value, str):
+            if value.strip().lower() in {"1", "true", "yes"}:
+                return True
+        elif value is True or value == 1:
+            return True
+    return False
+
+
 def _is_local_image_like(url: str) -> bool:
     text = _clean_str(url)
     if not text:
@@ -126,6 +139,9 @@ class FeedWorkCandidate:
     current_unit: int = 0
     page_numbers: List[int] = field(default_factory=list)
     image_urls: List[str] = field(default_factory=list)
+    list_ids: List[str] = field(default_factory=list)
+    last_access_time: str = ""
+    already_read: bool = False
 
 
 class FeedWeightStrategy:
@@ -182,11 +198,16 @@ class FeedSession:
     generated_count: int
     candidates: List[FeedWorkCandidate]
     rng: random.Random
+    filters: Dict = field(default_factory=dict)
+    recent_keys: Set[str] = field(default_factory=set)
+    recent_order: Deque[str] = field(default_factory=deque)
+    last_candidate_key: str = ""
 
 
 class RandomFeedService:
     _MAX_SESSIONS = 128
     _SESSION_IDLE_SECONDS = 4 * 60 * 60
+    _FAVORITE_LIST_IDS = {"comic": "list_favorites_comic", "video": "list_favorites_video"}
 
     def __init__(self):
         self._comic_repo = ComicJsonRepository()
@@ -248,12 +269,14 @@ class RandomFeedService:
             if session_id not in keep_ids:
                 self._sessions.pop(session_id, None)
 
-    def create_session(self, mode: str, strategy_name: Optional[str] = None) -> Dict:
+    def create_session(self, mode: str, strategy_name: Optional[str] = None, filters: Optional[Dict] = None) -> Dict:
         mode_key = _sanitize_mode(mode)
         strategy = self._build_strategy(strategy_name)
+        normalized_filters = self._normalize_filters(filters)
         seed = random.SystemRandom().randint(1, 2_147_483_647)
         rng = random.Random(seed)
-        candidates = self._build_candidates(mode_key)
+        candidates = self._build_candidates(mode_key, normalized_filters)
+        candidates = self._filter_candidates(candidates, mode_key, normalized_filters)
 
         session = FeedSession(
             session_id=uuid.uuid4().hex,
@@ -264,13 +287,14 @@ class RandomFeedService:
             generated_count=0,
             candidates=candidates,
             rng=rng,
+            filters=normalized_filters,
         )
         with self._lock:
             self._trim_sessions_locked()
             self._sessions[session.session_id] = session
         return self._session_payload(session)
 
-    def refresh_session(self, session_id: str) -> Optional[Dict]:
+    def refresh_session(self, session_id: str, filters: Optional[Dict] = None) -> Optional[Dict]:
         key = _clean_str(session_id)
         if not key:
             return None
@@ -281,11 +305,13 @@ class RandomFeedService:
                 return None
             mode_key = existing.mode
             strategy_name = existing.strategy_name
+            normalized_filters = self._normalize_filters(filters) if filters is not None else dict(existing.filters)
 
         strategy = self._build_strategy(strategy_name)
         seed = random.SystemRandom().randint(1, 2_147_483_647)
         rng = random.Random(seed)
-        candidates = self._build_candidates(mode_key)
+        candidates = self._build_candidates(mode_key, normalized_filters)
+        candidates = self._filter_candidates(candidates, mode_key, normalized_filters)
 
         with self._lock:
             current = self._sessions.get(key)
@@ -297,6 +323,10 @@ class RandomFeedService:
             current.generated_count = 0
             current.created_at = _now_ts()
             current.strategy_name = strategy.name
+            current.filters = normalized_filters
+            current.recent_keys.clear()
+            current.recent_order.clear()
+            current.last_candidate_key = ""
             return self._session_payload(current)
 
     def next_items(self, session_id: str, limit: int) -> Optional[Dict]:
@@ -319,9 +349,29 @@ class RandomFeedService:
             strategy = self._build_strategy(session.strategy_name)
             items = []
             for _ in range(max_items):
-                candidate = self._pick_candidate(session.candidates, strategy, session.rng)
+                available = [
+                    candidate for candidate in session.candidates
+                    if self._candidate_key(candidate) not in session.recent_keys
+                ]
+                if not available:
+                    session.recent_keys.clear()
+                    session.recent_order.clear()
+                    available = session.candidates
+                    if len(session.candidates) > 1:
+                        available = [
+                            candidate for candidate in available
+                            if self._candidate_key(candidate) != session.last_candidate_key
+                        ] or available
+                candidate = self._pick_candidate(available, strategy, session.rng, session.filters)
                 if candidate is None:
                     continue
+                candidate_key = self._candidate_key(candidate)
+                session.last_candidate_key = candidate_key
+                session.recent_keys.add(candidate_key)
+                session.recent_order.append(candidate_key)
+                if len(session.recent_order) > 100:
+                    expired_key = session.recent_order.popleft()
+                    session.recent_keys.discard(expired_key)
                 session.generated_count += 1
                 item = self._materialize_item(candidate, session.rng)
                 item["sequence_index"] = session.generated_count
@@ -339,6 +389,7 @@ class RandomFeedService:
         candidates: Sequence[FeedWorkCandidate],
         strategy: FeedWeightStrategy,
         rng: random.Random,
+        filters: Optional[Dict] = None,
     ) -> Optional[FeedWorkCandidate]:
         if not candidates:
             return None
@@ -348,6 +399,12 @@ class RandomFeedService:
         weights = []
         for candidate in candidates:
             weight = _safe_float(strategy.weight(candidate), 0.0)
+            preference = (filters or {}).get("preference", "random")
+            if preference == "score":
+                weight *= max(0.05, 0.1 + max(0.0, candidate.score))
+            elif preference == "stale":
+                age = self._access_age_seconds(candidate.last_access_time)
+                weight *= 1.0 + min(age / (30 * 24 * 60 * 60), 100.0)
             weights.append(max(0.0, weight))
 
         total_weight = sum(weights)
@@ -373,6 +430,7 @@ class RandomFeedService:
         }
 
     def _materialize_item(self, candidate: FeedWorkCandidate, rng: random.Random) -> Dict:
+        adjacent_pages: List[int] = []
         if candidate.mode == "comic":
             page_num = 1
             image_url = ""
@@ -385,15 +443,22 @@ class RandomFeedService:
                     f"/api/v1/recommendation/cache/image?recommendation_id={candidate.content_id}&page_num={page_num}"
                 )
                 detail_route_name = "RecommendationDetail"
+                ordered_pages = sorted(set(candidate.page_numbers))
+                adjacent_pages = [
+                    page for page in ordered_pages if page != page_num
+                ]
+                before = [page for page in adjacent_pages if page < page_num][-10:]
+                after = [page for page in adjacent_pages if page > page_num][:10]
+                adjacent_pages = before + after
             else:
                 image_url = f"/api/v1/comic/image?comic_id={candidate.content_id}&page_num={page_num}"
                 detail_route_name = "ComicDetail"
         else:
             page_num = 0
-            image_url = candidate.image_urls[rng.randrange(len(candidate.image_urls))]
+            image_url = candidate.image_urls[rng.randrange(len(candidate.image_urls))] if candidate.image_urls else ""
             detail_route_name = "VideoRecommendationDetail" if candidate.source == "preview" else "VideoDetail"
 
-        return {
+        item = {
             "mode": candidate.mode,
             "source": candidate.source,
             "content_id": candidate.content_id,
@@ -405,11 +470,141 @@ class RandomFeedService:
             "page_num": page_num,
             "detail_route_name": detail_route_name,
             "detail_id": candidate.content_id,
+            "is_favorite": self._FAVORITE_LIST_IDS[candidate.mode] in candidate.list_ids,
         }
 
-    def _build_candidates(self, mode: str) -> List[FeedWorkCandidate]:
+        if candidate.mode == "comic":
+            item["total_pages"] = max(0, candidate.total_units)
+            if candidate.source == "preview":
+                item["adjacent_pages"] = adjacent_pages
+        return item
+
+    @staticmethod
+    def _normalize_filters(filters: Optional[Dict]) -> Dict:
+        if not isinstance(filters, dict):
+            return {}
+        preference = _clean_str(filters.get("preference")).lower()
+        return {
+            "list_id": _clean_str(filters.get("list_id")),
+            "include_tags": _clean_str_list(filters.get("include_tags")),
+            "exclude_tags": _clean_str_list(filters.get("exclude_tags")),
+            "unread_only": filters.get("unread_only") is True,
+            "preference": preference if preference in {"random", "score", "stale"} else "random",
+            "hidden_ids": _clean_str_list(filters.get("hidden_ids")),
+            "clips": filters.get("clips") is True,
+        }
+
+    @staticmethod
+    def _candidate_key(candidate: FeedWorkCandidate) -> str:
+        return f"{candidate.source}:{candidate.content_id}"
+
+    @staticmethod
+    def _access_age_seconds(value: str) -> float:
+        text = _clean_str(value)
+        if not text:
+            return 10 * 365 * 24 * 60 * 60
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return max(0.0, time.time() - parsed.timestamp())
+        except (TypeError, ValueError, OverflowError):
+            return 10 * 365 * 24 * 60 * 60
+
+    def _filter_candidates(self, candidates: List[FeedWorkCandidate], mode: str, filters: Dict) -> List[FeedWorkCandidate]:
+        list_ids = {filters.get("list_id")} if filters.get("list_id") else set()
+        list_ids.add(self._FAVORITE_LIST_IDS[mode])
+        membership = self._load_list_membership(mode, list_ids)
+        for candidate in candidates:
+            candidate.list_ids = list(membership.get((candidate.source, candidate.content_id), set()))
+        if filters.get("preference") == "stale":
+            self._hydrate_access_times(candidates, mode)
+        video_resume_keys = self._load_video_resume_keys() if mode == "video" and filters.get("unread_only") else set()
+        hidden_ids = set(filters.get("hidden_ids", []))
+        include_tags = set(filters.get("include_tags", []))
+        exclude_tags = set(filters.get("exclude_tags", []))
+        selected_list = filters.get("list_id")
+        result = []
+        for candidate in candidates:
+            tags = set(candidate.tag_ids or [])
+            if candidate.content_id in hidden_ids:
+                continue
+            if include_tags and not include_tags.issubset(tags):
+                continue
+            if exclude_tags.intersection(tags):
+                continue
+            if filters.get("unread_only"):
+                if mode == "video":
+                    if (candidate.source, candidate.content_id) in video_resume_keys:
+                        continue
+                    if candidate.current_unit > 1 or candidate.already_read:
+                        continue
+                elif candidate.current_unit > 1:
+                    continue
+            if selected_list and selected_list not in candidate.list_ids:
+                continue
+            result.append(candidate)
+        return result
+
+    def _load_video_resume_keys(self) -> Set[tuple[str, str]]:
+        try:
+            from application.history_position_app_service import HistoryPositionAppService
+
+            return HistoryPositionAppService().watched_video_keys()
+        except Exception as exc:
+            error_logger.warning(f"[random_feed] load video resume positions failed: {exc}")
+            return set()
+
+    def _hydrate_access_times(self, candidates: List[FeedWorkCandidate], mode: str) -> None:
+        repositories = (
+            ("local", self._comic_repo if mode == "comic" else self._video_repo),
+            ("preview", self._recommendation_repo if mode == "comic" else self._video_recommendation_repo),
+        )
+        by_key = {(candidate.source, candidate.content_id): candidate for candidate in candidates}
+        for source, repository in repositories:
+            try:
+                entities = repository.get_all()
+            except Exception:
+                continue
+            for entity in entities:
+                candidate = by_key.get((source, _clean_str(getattr(entity, "id", ""))))
+                if candidate:
+                    candidate.last_access_time = _clean_str(
+                        getattr(entity, "last_access_time", getattr(entity, "last_read_time", ""))
+                    )
+
+    def _load_list_membership(self, mode: str, list_ids: set) -> Dict:
+        membership: Dict = {}
+        index = CatalogIndex()
+        for list_id in list_ids:
+            try:
+                members = index.load_list_members(list_id)
+            except Exception:
+                members = None
+            if members is None:
+                repo = self._comic_repo if mode == "comic" else self._video_repo
+                preview_repo = self._recommendation_repo if mode == "comic" else self._video_recommendation_repo
+                for source, repository in (("local", repo), ("preview", preview_repo)):
+                    try:
+                        for entity in repository.get_all():
+                            if list_id in (getattr(entity, "list_ids", []) or []):
+                                membership.setdefault((source, _clean_str(getattr(entity, "id", ""))), set()).add(list_id)
+                    except Exception:
+                        continue
+                continue
+            for member in members:
+                if str(member.get("media_type", "")) != mode:
+                    continue
+                payload = member.get("payload") or {}
+                source = str(member.get("source", "") or "").strip().lower()
+                content_id = _clean_str(payload.get("id"))
+                if source and content_id:
+                    membership.setdefault((source, content_id), set()).add(list_id)
+        return membership
+
+    def _build_candidates(self, mode: str, filters: Optional[Dict] = None) -> List[FeedWorkCandidate]:
         if mode == "video":
-            return self._build_video_candidates()
+            return self._build_video_candidates(allow_clips=bool((filters or {}).get("clips")))
         return self._build_comic_candidates()
 
     def _build_local_comic_candidates_from_index(self) -> Optional[List[FeedWorkCandidate]]:
@@ -499,6 +694,7 @@ class RandomFeedService:
             cached_pages = [page for page in cached_pages if _safe_int(page, 0) > 0]
             if not cached_pages:
                 continue
+            max_cached_page = max(_safe_int(page, 0) for page in cached_pages)
 
             candidates.append(
                 FeedWorkCandidate(
@@ -509,7 +705,10 @@ class RandomFeedService:
                     author=_clean_str(getattr(recommendation, "author", "")),
                     score=_safe_float(getattr(recommendation, "score", 0.0), 0.0),
                     tag_ids=_clean_str_list(getattr(recommendation, "tag_ids", [])),
-                    total_units=len(cached_pages),
+                    total_units=max(
+                        max_cached_page,
+                        _safe_int(getattr(recommendation, "total_page", 0), 0),
+                    ),
                     current_unit=max(1, _safe_int(getattr(recommendation, "current_page", 1), 1)),
                     page_numbers=cached_pages,
                 )
@@ -543,7 +742,7 @@ class RandomFeedService:
             values.append(value)
         return values
 
-    def _build_video_candidates(self) -> List[FeedWorkCandidate]:
+    def _build_video_candidates(self, allow_clips: bool = False) -> List[FeedWorkCandidate]:
         candidates: List[FeedWorkCandidate] = []
 
         try:
@@ -559,7 +758,7 @@ class RandomFeedService:
             if not video_id:
                 continue
             image_urls = self._extract_video_local_images(video)
-            if not image_urls:
+            if not image_urls and not allow_clips:
                 continue
             candidates.append(
                 FeedWorkCandidate(
@@ -573,6 +772,7 @@ class RandomFeedService:
                     total_units=max(0, _safe_int(getattr(video, "total_units", 0), 0)),
                     current_unit=max(1, _safe_int(getattr(video, "current_unit", 1), 1)),
                     image_urls=image_urls,
+                    already_read=_has_explicit_read_flag(video),
                 )
             )
 
@@ -603,6 +803,7 @@ class RandomFeedService:
                     total_units=max(0, _safe_int(getattr(video, "total_units", 0), 0)),
                     current_unit=max(1, _safe_int(getattr(video, "current_unit", 1), 1)),
                     image_urls=image_urls,
+                    already_read=_has_explicit_read_flag(video),
                 )
             )
 

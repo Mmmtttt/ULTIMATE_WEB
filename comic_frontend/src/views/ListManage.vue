@@ -20,9 +20,9 @@
     
     <van-loading v-if="loading" class="loading-center" />
     
-    <van-empty v-else-if="lists.length === 0" description="暂无清单" />
+    <van-empty v-else-if="lists.length === 0 && smartLists.length === 0" description="暂无清单" />
     
-    <van-cell-group v-else inset class="list-group">
+    <van-cell-group v-if="!loading && lists.length > 0" inset class="list-group">
       <van-swipe-cell v-for="list in lists" :key="list.id">
         <van-cell
           :title="list.name"
@@ -82,6 +82,32 @@
         </template>
       </van-swipe-cell>
     </van-cell-group>
+
+    <section v-if="!loading && smartLists.length > 0" class="smart-list-section">
+      <div class="smart-list-heading">
+        <strong>智能清单</strong>
+        <span>按规则实时匹配</span>
+      </div>
+      <van-cell-group inset class="list-group">
+        <van-cell
+          v-for="item in smartLists"
+          :key="item.id"
+          :title="item.name"
+          :label="`${item.source === 'preview' ? '预览库' : '本地库'} · ${item.contentType === 'video' ? '视频' : '漫画'} · 自动匹配最新数据`"
+          is-link
+          @click="openSmartList(item)"
+        >
+          <template #value>
+            <van-button size="mini" type="danger" plain round @click.stop="confirmDeleteSmartList(item)">
+              删除
+            </van-button>
+          </template>
+          <template #icon>
+            <div class="list-icon-wrap"><van-icon name="bookmark-o" size="16" class="list-icon" /></div>
+          </template>
+        </van-cell>
+      </van-cell-group>
+    </section>
     
     <van-popup v-model:show="showCreateDialog" round position="center" teleport="body">
       <div class="dialog-content">
@@ -214,16 +240,18 @@
 <script setup>
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { useListStore, useModeStore, useImportTaskStore } from '@/stores'
+import { useListStore, useModeStore, useImportTaskStore, useAuthStore } from '@/stores'
 import { showConfirmDialog, showSuccessToast, showFailToast } from 'vant'
 import listApi from '@/api/list'
-import { fetchProtocolPlatformOptions } from '@/utils'
+import { fetchProtocolPlatformOptions, getOrCreateUiStateClientId } from '@/utils'
+import { deleteSmartList, loadSmartLists } from '@/utils/smartLists'
 import { useDevice } from '@/composables/useDevice'
 
 const router = useRouter()
 const listStore = useListStore()
 const modeStore = useModeStore()
 const importTaskStore = useImportTaskStore()
+const authStore = useAuthStore()
 const { isDesktop } = useDevice()
 
 const loading = ref(false)
@@ -238,6 +266,8 @@ const editListDesc = ref('')
 const editingListId = ref('')
 
 const lists = ref([])
+const smartLists = ref([])
+const uiStateClientId = getOrCreateUiStateClientId()
 
 const currentContentType = computed(() => modeStore.isVideoMode ? 'video' : 'comic')
 
@@ -301,6 +331,36 @@ async function loadLists() {
   lists.value = listStore.lists
   console.log('清单列表数据:', lists.value)
   loading.value = false
+}
+
+async function loadSavedSmartLists() {
+  try {
+    smartLists.value = await loadSmartLists(authStore.mode, uiStateClientId)
+  } catch (error) {
+    smartLists.value = []
+    showFailToast('加载智能清单失败')
+  }
+}
+
+function openSmartList(item) {
+  modeStore.setMode(item.contentType === 'video' ? 'video' : 'comic')
+  router.push({
+    name: item.source === 'preview' ? 'Preview' : 'Library',
+    query: { smartListId: item.id },
+  })
+}
+
+async function confirmDeleteSmartList(item) {
+  try {
+    await showConfirmDialog({
+      title: '删除智能清单',
+      message: `确定删除「${item.name}」吗？不会影响普通清单或其中的内容。`,
+    })
+    smartLists.value = await deleteSmartList(authStore.mode, uiStateClientId, item.id)
+    showSuccessToast('智能清单已删除')
+  } catch (error) {
+    if (error) return
+  }
 }
 
 function goToDetail(listId) {
@@ -507,11 +567,16 @@ async function syncList(list) {
 
 onMounted(() => {
   loadLists()
+  loadSavedSmartLists()
   loadAvailablePlatforms()
 })
 
 watch(currentContentType, () => {
   loadAvailablePlatforms()
+})
+
+watch(() => authStore.mode, () => {
+  loadSavedSmartLists()
 })
 </script>
 
@@ -536,6 +601,23 @@ watch(currentContentType, () => {
   border-radius: 18px;
   background: var(--surface-2);
   box-shadow: var(--shadow-sm);
+}
+
+.smart-list-section {
+  margin-top: 20px;
+}
+
+.smart-list-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 16px 8px;
+  color: var(--text-primary);
+}
+
+.smart-list-heading span {
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .list-group :deep(.van-cell) {

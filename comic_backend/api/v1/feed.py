@@ -26,7 +26,11 @@ def create_feed_session():
         mode = _normalize_mode(data.get("mode", "comic"))
         strategy_name = str(data.get("strategy_name", "") or "").strip() or None
 
-        payload = random_feed_service.create_session(mode=mode, strategy_name=strategy_name)
+        payload = random_feed_service.create_session(
+            mode=mode,
+            strategy_name=strategy_name,
+            filters=data.get("filters"),
+        )
         return success_response(payload)
     except Exception as exc:
         error_logger.error(f"create random feed session failed: {exc}")
@@ -40,14 +44,21 @@ def refresh_feed_session():
         session_id = str(data.get("session_id", "") or "").strip()
 
         if session_id:
-            payload = random_feed_service.refresh_session(session_id=session_id)
+            payload = random_feed_service.refresh_session(
+                session_id=session_id,
+                filters=data.get("filters") if "filters" in data else None,
+            )
             if not payload:
                 return error_response(404, "会话不存在")
             return success_response(payload, "序列已刷新")
 
         mode = _normalize_mode(data.get("mode", "comic"))
         strategy_name = str(data.get("strategy_name", "") or "").strip() or None
-        payload = random_feed_service.create_session(mode=mode, strategy_name=strategy_name)
+        payload = random_feed_service.create_session(
+            mode=mode,
+            strategy_name=strategy_name,
+            filters=data.get("filters"),
+        )
         return success_response(payload, "已创建新序列")
     except Exception as exc:
         error_logger.error(f"refresh random feed session failed: {exc}")

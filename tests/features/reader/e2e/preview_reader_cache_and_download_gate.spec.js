@@ -280,6 +280,36 @@ test("preview reader shows partial cache without auto resume download", async ({
   ).toBeFalsy();
 });
 
+test("preview bookmarks use the page number returned by cache status, not the image filename", async ({ page, request }) => {
+  const dir = await getRuntimeDataDir(request);
+  const id = "CA910025";
+  await addRecommendation(request, id, "Sparse preview", 9);
+  await clearRecommendationCache(dir, id);
+  for (const n of [2, 5, 7]) await seedRecommendationCachePage(dir, id, n);
+  await setReaderDefaultConfig(page, { defaultPageMode: "left_right" });
+  const requests = startApiRequestRecorder(page);
+  await openReaderAndShowMenu(page, `/recommendation-reader/${id}?page=2`);
+  await waitPageIndicator(page, "2/3");
+  await expect(page.locator(".comic-image").nth(1)).toHaveAttribute("src", /page_num=2/);
+  // Local directories use consecutive ordinals. Also exercise providers returning explicit page gaps.
+  await page.route("**/recommendation/cache/status?**", route => route.fulfill({
+    json: { code: 200, data: { is_cached: true, cached_pages: [2, 5, 7] } },
+  }));
+  await page.route("**/recommendation/cache/image?**", route => route.fulfill({
+    contentType: "image/png", body: PNG_1X1,
+  }));
+  await openReaderAndShowMenu(page, `/recommendation-reader/${id}?page=5`);
+  await waitPageIndicator(page, "2/3");
+  await expect(page.locator(".comic-image").nth(1)).toHaveAttribute("src", /page_num=5/);
+  const saved = page.waitForResponse(r => r.url().includes("/history/positions")
+    && r.request().method() === "POST" && r.request().postDataJSON().kind === "bookmark");
+  await page.getByText("收藏本页").click();
+  expect((await (await saved).json()).data).toMatchObject({
+    content_id: id, source: "preview", position: 5, total: 9,
+  });
+  expect(requests.some(r => r.url.includes("/recommendation/cache/download"))).toBe(false);
+});
+
 /**
  * 用例描述:
  * - 用例目的: 看护当前“未缓存 + 第三方关闭”下的失败回退行为，防止阅读页卡死或无提示。

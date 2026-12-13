@@ -130,12 +130,12 @@ export const videoApi = {
     return request.post('/v1/video/third-party/import', { video_id: videoIdOrCode, target, platform })
   },
   
-  getPlayUrls(videoId, params = {}) {
-    return request.get(`/v1/video/${videoId}/play-urls`, { params })
+  getPlayUrls(videoId, params = {}, signal) {
+    return request.get(`/v1/video/${videoId}/play-urls`, { params, signal })
   },
   
-  getRecommendationPlayUrls(videoId, params = {}) {
-    return request.get(`/v1/video/recommendation/${videoId}/play-urls`, { params })
+  getRecommendationPlayUrls(videoId, params = {}, signal) {
+    return request.get(`/v1/video/recommendation/${videoId}/play-urls`, { params, signal })
   },
 
   refreshPreviewVideo(videoId, source = 'local') {
