@@ -242,6 +242,8 @@ def test_frontend_proxy_forwards_multipart_upload(monkeypatch, tmp_path):
     assert calls[-1]["url"] == "http://127.0.0.1:6123/api/v1/transfer/upload"
     assert calls[-1]["kwargs"]["files"][0][0] == "file"
     assert calls[-1]["kwargs"]["files"][0][1][0] == "sample.txt"
+    assert "content-type" not in calls[-1]["kwargs"]["headers"]
+    assert "content-length" not in calls[-1]["kwargs"]["headers"]
 
 
 def test_frontend_proxy_reloads_server_config_without_restart(monkeypatch, tmp_path):

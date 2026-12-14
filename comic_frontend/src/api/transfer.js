@@ -18,8 +18,7 @@ export const transferApi = {
     const formData = new FormData()
     formData.append('file', file)
     return request.post('/v1/transfer/upload', formData, {
-      timeout: 0,
-      headers: { 'Content-Type': 'multipart/form-data' }
+      timeout: 0
     })
   },
 

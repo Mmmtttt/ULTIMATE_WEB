@@ -391,6 +391,12 @@ def _proxy_to_backend(backend_base: str, path: str):
         if request.is_json:
             kwargs["json"] = request.get_json(silent=True)
         elif request.files:
+            # requests will rebuild the multipart body and boundary from ``files``.
+            # Forwarding the browser's original content headers would leave a
+            # stale boundary/content length and can make Flask see no file.
+            headers.pop("content-type", None)
+            headers.pop("content-length", None)
+            headers.pop("transfer-encoding", None)
             files = []
             for field_name, storage in request.files.items(multi=True):
                 storage.stream.seek(0)
