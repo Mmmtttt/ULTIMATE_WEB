@@ -209,7 +209,6 @@
             </div>
             <p class="vision-provider-note">
               文件内容会作为 system 消息先于图片发送；改文件即刻生效，保存配置后重新生成草稿即可。
-              若页面出现明显未成年角色，任务里固定追加的硬性要求会优先于该文件，不生成性化描述。
             </p>
             <div class="inline-actions single">
               <van-button type="primary" block round :loading="savingVision" @click="saveVisionConfig">
