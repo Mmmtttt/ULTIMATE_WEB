@@ -269,6 +269,7 @@ class ComicAppService:
         summary_only: bool = False,
         include_available_authors: bool = False,
         include_storage_usage: bool = False,
+        rules=None,
     ) -> ServiceResult:
         try:
             app_logger.info(
@@ -298,7 +299,7 @@ class ComicAppService:
                     include_tags=include_tags,
                     exclude_tags=exclude_tags,
                     authors=authors,
-                    list_ids=list_ids,
+                    list_ids=list_ids, rules=rules,
                     unread_only=unread_only,
                     page=page,
                     page_size=page_size,
@@ -318,6 +319,7 @@ class ComicAppService:
 
             comics = filter_media_items(
                 comics, include_tags=include_tags, exclude_tags=exclude_tags, authors=authors,
+                rules=rules, media_type="comic", source="local",
                 list_ids=list_ids, min_score=min_score, max_score=max_score, unread_only=unread_only,
             )
             semantic_applied = False

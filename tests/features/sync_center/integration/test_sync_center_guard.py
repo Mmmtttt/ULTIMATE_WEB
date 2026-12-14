@@ -216,6 +216,43 @@ def single_sync_runtime() -> dict:
 
 
 @pytest.mark.integration
+def test_list_scope_smart_push_sends_only_matching_snapshot(dual_sync_runtime):
+    source, target = dual_sync_runtime["source"], dual_sync_runtime["target"]
+    src, dst = source["base_url"], target["base_url"]
+    path = source["meta_dir"] / "recommendations_database.json"
+    doc = load_json(path)
+    rows = doc.setdefault("recommendations", [])
+    for key, pages in [("DYNAMIC_MATCH", 40), ("DYNAMIC_SKIP", 20)]:
+        rows.append({"id": key, "title": "SmartFixture", "total_page": pages, "current_page": 1,
+                     "tag_ids": ["tag_action"], "list_ids": [], "is_deleted": False})
+    _update_total(doc, "recommendations", "total_recommendations")
+    save_json(path, doc)
+    items = _request_ok("PUT", f"{src}/api/v1/ui-state/smart-lists", json_body={
+        "name": "Rule", "contentType": "comic", "source": "preview",
+        "state": {"searchKeyword": "SmartFixture", "rules": {"minPages": 30}},
+    })
+    key = "smart:" + items[-1]["id"]
+    invite = _request_ok("POST", f"{dst}/api/v1/sync/pairing/invite", json_body={"ttl_minutes": 10})
+    peer = _request_ok("POST", f"{src}/api/v1/sync/pairing/connect", json_body={
+        "remote_base_url": dst, "pairing_code": invite["pairing_code"], "requester_base_url": src,
+    })
+    payload = {"peer_id": peer["peer_id"], "list_id": key}
+    initial = _request_ok("POST", f"{src}/api/v1/sync/list-scope/preview", json_body=payload)
+    assert initial["list_scope"]["pending_content_count"] == 1
+    task = _request_ok("POST", f"{src}/api/v1/sync/list-scope/task/start", json_body=payload)
+    assert _wait_for_list_scope_task(src, task["task_id"])["status"] == "completed"
+    received = load_json(target["meta_dir"] / path.name)["recommendations"]
+    row = find_by_id(received, "DYNAMIC_MATCH")
+    assert row["list_ids"] == [key]
+    assert row["tag_ids"] == ["tag_action"]
+    assert find_by_id(received, "DYNAMIC_SKIP") is None
+    assert find_by_id(load_json(target["meta_dir"] / "lists_database.json")["lists"], key)
+    assert _request_ok("GET", f"{dst}/api/v1/ui-state/smart-lists") == []
+    again = _request_ok("POST", f"{src}/api/v1/sync/list-scope/preview", json_body=payload)
+    assert again["list_scope"]["pending_content_count"] == 0
+
+
+@pytest.mark.integration
 def test_sync_session_layered_packages_and_cleanup_exports(single_sync_runtime):
     """
     用例描述:

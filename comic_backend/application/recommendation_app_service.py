@@ -228,6 +228,7 @@ class RecommendationAppService:
         summary_only: bool = False,
         include_available_authors: bool = False,
         include_storage_usage: bool = False,
+        rules=None,
     ) -> ServiceResult:
         """获取推荐漫画列表 - 支持排序和评分筛选"""
         try:
@@ -254,7 +255,7 @@ class RecommendationAppService:
                     include_tags=include_tags,
                     exclude_tags=exclude_tags,
                     authors=authors,
-                    list_ids=list_ids,
+                    list_ids=list_ids, rules=rules,
                     unread_only=unread_only,
                     page=page,
                     page_size=page_size,
@@ -274,6 +275,7 @@ class RecommendationAppService:
 
             recommendations = filter_media_items(
                 recommendations, include_tags=include_tags, exclude_tags=exclude_tags, authors=authors,
+                rules=rules, media_type="comic", source="preview",
                 list_ids=list_ids, min_score=min_score, max_score=max_score, unread_only=unread_only,
             )
             if keyword:

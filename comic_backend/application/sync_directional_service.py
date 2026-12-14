@@ -44,7 +44,7 @@ from core.host_platform_fallback import (
     infer_existing_host_recommendation_cache_dir,
 )
 from core.enums import ContentType
-from core.storage_layout import SPACE_MODE_NORMAL, SPACE_MODE_PRIVATE, get_current_space_mode
+from core.storage_layout import SPACE_MODE_NORMAL, SPACE_MODE_PRIVATE, get_current_space_mode, set_current_space_mode
 from infrastructure.logger import app_logger
 from infrastructure.persistence.repositories import JsonDocumentRepository
 from application.tag_content_type_guard import filter_tag_ids_by_type_lookup, normalize_tag_content_type
@@ -148,8 +148,14 @@ class DirectionalSyncService:
             self._TASKS[task_id] = task
             self._prune_tasks_locked()
 
+        space = get_current_space_mode()
+
+        def run_in_space(key):
+            set_current_space_mode(space)
+            target(key)
+
         thread = threading.Thread(
-            target=target,
+            target=run_in_space,
             args=(task_id,),
             daemon=True,
         )
@@ -1860,6 +1866,15 @@ class DirectionalSyncService:
             item["video_count"] = int(bucket.get("video_count", 0))
             options.append(item)
 
+        from application.smart_lists import smart_lists
+        from application.media_selection import smart_selection
+        for smart in smart_lists():
+            item = self._smart_scope_row(smart)
+            _, ids = smart_selection(smart)
+            item.update(comic_count=0, video_count=0)
+            item[smart["contentType"] + "_count"] = len(ids)
+            options.append(item)
+
         options.sort(
             key=lambda item: (
                 -(int(item.get("comic_count", 0)) + int(item.get("video_count", 0))),
@@ -1889,6 +1904,12 @@ class DirectionalSyncService:
             result.append(item)
         return result
 
+    @staticmethod
+    def _smart_scope_row(item):
+        return {"id": "smart:" + item["id"], "content_type": item["contentType"],
+                "name": "智能 · " + item["name"], "create_time": item.get("createdAt", ""),
+                "desc": "按智能清单同步时的匹配结果"}
+
     def _get_list_scope_row_or_raise(self, list_id: str) -> Dict[str, Any]:
         list_key = str(list_id or "").strip()
         for row in self._read_dataset(self.DATASETS["lists"]):
@@ -1896,6 +1917,11 @@ class DirectionalSyncService:
                 continue
             if str(row.get("id", "")).strip() == list_key:
                 return dict(row)
+        if list_key.startswith("smart:"):
+            from application.smart_lists import smart_lists
+            for smart in smart_lists():
+                if list_key == "smart:" + smart["id"]:
+                    return {**self._smart_scope_row(smart), "_smart": smart}
         raise ValueError("list not found")
 
     def _fetch_list_scope_row_from_peer(self, peer_id: str, list_id: str) -> Dict[str, Any]:
@@ -1947,6 +1973,10 @@ class DirectionalSyncService:
 
     def _build_list_scope_transfer_bundle(self, list_id: str, known_inventory: Dict[str, Any]) -> Dict[str, Any]:
         list_row = self._get_list_scope_row_or_raise(list_id)
+        selection = None
+        if "_smart" in list_row:
+            from application.media_selection import smart_selection
+            selection = smart_selection(list_row.pop("_smart"))
         list_key = str(list_row.get("id", "")).strip()
         source_counts = self._empty_scope_counts()
         pending_counts = self._empty_scope_counts()
@@ -1972,7 +2002,10 @@ class DirectionalSyncService:
                 if not row_id:
                     continue
                 list_ids = row.get("list_ids")
-                if not isinstance(list_ids, list) or list_key not in list_ids:
+                if selection is not None:
+                    if dataset_name != selection[0] or row_id not in selection[1]:
+                        continue
+                elif not isinstance(list_ids, list) or list_key not in list_ids:
                     continue
                 matched_count += 1
                 matched_rows_for_assets.append(dict(row))

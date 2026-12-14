@@ -62,11 +62,7 @@ class JsonStorage:
     def _get_lock(self) -> threading.RLock:
         """获取当前空间对应文件的锁"""
         actual_path = self._get_json_file()
-        lock = self._locks.get(actual_path)
-        if lock is None:
-            lock = threading.RLock()
-            self._locks[actual_path] = lock
-        return lock
+        return self._locks.setdefault(actual_path, threading.RLock())
 
     @property
     def json_file(self) -> str:

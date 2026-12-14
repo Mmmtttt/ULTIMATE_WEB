@@ -95,9 +95,12 @@
           :title="item.name"
           :label="`${item.source === 'preview' ? '预览库' : '本地库'} · ${item.contentType === 'video' ? '视频' : '漫画'} · 自动匹配最新数据`"
           is-link
+          class="smart-row"
           @click="openSmartList(item)"
         >
           <template #value>
+            <van-button size="mini" type="primary" plain round @click.stop="playSmartList(item)">随机</van-button>
+            <van-button size="mini" plain round @click.stop="openSmartList(item, true)">编辑</van-button>
             <van-button size="mini" type="danger" plain round @click.stop="confirmDeleteSmartList(item)">
               删除
             </van-button>
@@ -243,7 +246,7 @@ import { useRouter } from 'vue-router'
 import { useListStore, useModeStore, useImportTaskStore, useAuthStore } from '@/stores'
 import { showConfirmDialog, showSuccessToast, showFailToast } from 'vant'
 import listApi from '@/api/list'
-import { fetchProtocolPlatformOptions, getOrCreateUiStateClientId } from '@/utils'
+import { fetchProtocolPlatformOptions } from '@/utils'
 import { deleteSmartList, loadSmartLists } from '@/utils/smartLists'
 import { useDevice } from '@/composables/useDevice'
 
@@ -267,7 +270,7 @@ const editingListId = ref('')
 
 const lists = ref([])
 const smartLists = ref([])
-const uiStateClientId = getOrCreateUiStateClientId()
+
 
 const currentContentType = computed(() => modeStore.isVideoMode ? 'video' : 'comic')
 
@@ -335,19 +338,24 @@ async function loadLists() {
 
 async function loadSavedSmartLists() {
   try {
-    smartLists.value = await loadSmartLists(authStore.mode, uiStateClientId)
+    smartLists.value = await loadSmartLists()
   } catch (error) {
     smartLists.value = []
     showFailToast('加载智能清单失败')
   }
 }
 
-function openSmartList(item) {
+function openSmartList(item, edit = false) {
   modeStore.setMode(item.contentType === 'video' ? 'video' : 'comic')
   router.push({
     name: item.source === 'preview' ? 'Preview' : 'Library',
-    query: { smartListId: item.id },
+    query: { smartListId: item.id, edit: edit ? '1' : undefined },
   })
+}
+
+function playSmartList(item) {
+  modeStore.setMode(item.contentType)
+  router.push({ path: '/random-feed', query: { smartListId: item.id } })
 }
 
 async function confirmDeleteSmartList(item) {
@@ -356,7 +364,7 @@ async function confirmDeleteSmartList(item) {
       title: '删除智能清单',
       message: `确定删除「${item.name}」吗？不会影响普通清单或其中的内容。`,
     })
-    smartLists.value = await deleteSmartList(authStore.mode, uiStateClientId, item.id)
+    smartLists.value = await deleteSmartList(item)
     showSuccessToast('智能清单已删除')
   } catch (error) {
     if (error) return
@@ -601,6 +609,14 @@ watch(() => authStore.mode, () => {
   border-radius: 18px;
   background: var(--surface-2);
   box-shadow: var(--shadow-sm);
+}
+
+.smart-row :deep(.van-cell__value) { flex: none; display: flex; align-items: center; gap: 6px; }
+.smart-row :deep(.van-cell__title) { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .smart-row { flex-wrap: wrap; }
+  .smart-row :deep(.van-cell__value) { width: 100%; margin-top: 8px; justify-content: flex-end; }
+  .smart-row :deep(.van-button) { min-height: 32px; padding: 0 14px; }
 }
 
 .smart-list-section {

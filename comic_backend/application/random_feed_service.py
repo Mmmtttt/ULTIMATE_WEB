@@ -496,6 +496,9 @@ class RandomFeedService:
             return {}
         preference = _clean_str(filters.get("preference")).lower()
         return {
+            "rules": filters.get("rules"),
+            "source": filters.get("source") if filters.get("source") in ("local", "preview") else "",
+            "keyword": _clean_str(filters.get("keyword")),
             "list_ids": _clean_str_list(filters.get("list_ids", [filters.get("list_id")])),
             "authors": _clean_str_list(filters.get("authors")),
             "min_score": max(0.0, _safe_float(filters.get("min_score"))) or None,
@@ -525,6 +528,13 @@ class RandomFeedService:
             return 10 * 365 * 24 * 60 * 60
 
     def _filter_candidates(self, candidates: List[FeedWorkCandidate], mode: str, filters: Dict) -> List[FeedWorkCandidate]:
+        if filters.get("source"):
+            candidates = [c for c in candidates if c.source == filters["source"]]
+        if filters.get("rules") or filters.get("keyword"):
+            from application.media_selection import matching_ids
+            state = {"rules": filters.get("rules"), "searchKeyword": filters.get("keyword")}
+            matches = {src: matching_ids(mode, src, state) for src in {c.source for c in candidates}}
+            candidates = [c for c in candidates if c.content_id in matches[c.source]]
         selected_lists = filters.get("list_ids") or _clean_str_list([filters.get("list_id")])
         membership = self._load_list_membership(mode, {*selected_lists, self._FAVORITE_LIST_IDS[mode]})
         for candidate in candidates:

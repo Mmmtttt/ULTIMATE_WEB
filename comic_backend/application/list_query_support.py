@@ -110,9 +110,13 @@ def extract_available_authors(items: Sequence[Any] | None) -> List[str]:
 
 def filter_media_items(
     items: Iterable[Any], *, include_tags=None, exclude_tags=None, authors=None,
-    list_ids=None, min_score=None, max_score=None, unread_only=False, include_deleted=False,
+    list_ids=None, min_score=None, max_score=None, unread_only=False, include_deleted=False, rules=None, media_type="comic", source="local",
 ) -> List[Any]:
     """Shared in-memory counterpart of the catalog index's advanced filter."""
+    predicate = None
+    if rules:
+        from application.media_rules import MediaRules
+        predicate = MediaRules(rules, media_type, source)
     included = set(normalize_string_list(include_tags))
     excluded = set(normalize_string_list(exclude_tags))
     creators = set(normalize_string_list(authors))
@@ -138,6 +142,8 @@ def filter_media_items(
         if lists and lists.isdisjoint(normalize_string_list(read_value(item, "list_ids"))):
             continue
         if unread_only and normalize_page(read_value(item, "current_page", "current_unit")) != 1:
+            continue
+        if predicate and not predicate.matches(item):
             continue
         result.append(item)
     return result

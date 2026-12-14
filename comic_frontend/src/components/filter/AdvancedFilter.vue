@@ -8,8 +8,12 @@
     </div>
 
     <div v-if="hasSelection" class="selected-items">
+      <div v-if="rulesSummary.length" class="items-list">
+        <button v-for="rule in rulesSummary" :key="rule.id" class="selected-badge primary"
+          @click="setRule(rule.value, null)">{{ rule.label }} ×</button>
+      </div>
       <div v-if="selectedIncludeTags.length" class="selected-section">
-        <span class="section-label">标签-包含:</span>
+        <span class="section-label">标签-全部:</span>
         <div class="items-list">
           <span
             v-for="tag in selectedIncludeTags"
@@ -37,7 +41,7 @@
       </div>
 
       <div v-if="selectedAuthors.length" class="selected-section">
-        <span class="section-label">作者:</span>
+        <span class="section-label">{{ isVideoMode ? '演员' : '作者' }}-任一:</span>
         <div class="items-list">
           <span
             v-for="author in selectedAuthors"
@@ -51,7 +55,7 @@
       </div>
 
       <div v-if="selectedLists.length" class="selected-section">
-        <span class="section-label">清单:</span>
+        <span class="section-label">清单-任一: </span>
         <div class="items-list">
           <span
             v-for="list in selectedLists"
@@ -74,7 +78,7 @@
         </div>
       </div>
 
-      <div v-if="showUnreadFilter && unreadOnly" class="selected-section">
+      <div v-if="unreadOnly" class="selected-section">
         <span class="section-label">阅读状态:</span>
         <div class="items-list">
           <span class="selected-badge danger">
@@ -98,6 +102,12 @@
     </div>
 
     <div class="filter-content">
+      <div v-if="groups[activeTab]" class="rule-switch">
+        <button v-for="(choice, i) in groups[activeTab]" :key="choice"
+          :aria-pressed="choice === operation[activeTab]" @click="operation[activeTab] = choice">
+          {{ ['全部满足', '任一满足', '排除'][i] }}
+        </button>
+      </div>
       <div v-show="activeTab === 'tags'" class="tag-panel">
         <div class="search-box">
           <input
@@ -112,8 +122,8 @@
             v-for="tag in filteredSortedTags"
             :key="tag.id"
             class="tag-item"
-            :class="getTagType(tag.id)"
-            @click="toggleTag(tag.id)"
+            :class="relationClass(tag.id, 'tags') || getTagType(tag.id)"
+            @click="choose(tag.id)"
           >
             {{ tag.name }}
             <span v-if="showTagCount" class="count">({{ tag[tagCountKey] }})</span>
@@ -122,7 +132,7 @@
         <div v-if="filteredSortedTags.length === 0" class="empty-search-state">
           没有匹配的标签
         </div>
-        <div class="filter-hint">
+        <div v-if="operation.tags === 'includeTags'" class="filter-hint">
           <span class="hint-text">💡 单击添加，再次单击排除，第三次取消</span>
         </div>
       </div>
@@ -132,7 +142,7 @@
           <input
             v-model="authorSearch"
             type="text"
-            placeholder="搜索作者..."
+            :placeholder="isVideoMode ? '搜索演员...' : '搜索作者...'"
             class="search-input"
           />
         </div>
@@ -141,8 +151,8 @@
             v-for="author in filteredAuthors"
             :key="author"
             class="author-item"
-            :class="{ selected: selectedAuthors.includes(author) }"
-            @click="toggleAuthor(author)"
+            :class="relationClass(author, 'authors')"
+            @click="choose(author)"
           >
             {{ author }}
           </span>
@@ -155,8 +165,8 @@
             v-for="list in lists"
             :key="list.id"
             class="list-item"
-            :class="{ selected: selectedListIds.includes(list.id) }"
-            @click="toggleList(list.id)"
+            :class="relationClass(list.id, 'lists')"
+            @click="choose(list.id)"
           >
             {{ list.name }}
             <span class="count">({{ list.item_count }})</span>
@@ -178,12 +188,31 @@
         <div class="score-hint">只显示评分不低于该值的内容</div>
       </div>
 
-      <div v-if="showUnreadFilter" v-show="activeTab === 'unread'" class="unread-panel">
-        <div class="score-row">
-          <span class="score-label">{{ isVideoMode ? '仅显示未看视频' : '仅显示未读漫画' }}</span>
-          <van-switch :model-value="unreadOnly" @update:model-value="updateUnreadOnly" />
+      <div v-show="activeTab === 'unread'" class="unread-panel">
+        <span class="score-label">{{ isVideoMode ? '观看状态' : '阅读状态' }}</span>
+        <div class="rule-switch">
+          <button v-for="(label, value) in { unread: isVideoMode ? '未看' : '未读', ongoing: '进行中', finished: '已完成' }"
+            :key="value" :aria-pressed="(unreadOnly ? 'unread' : rules.status) === value"
+            @click="selectStatus(value)">{{ label }}</button>
         </div>
-        <div class="score-hint">{{ isVideoMode ? '排除已看完或有播放进度的视频' : '阅读进度为 1 判定为未读' }}</div>
+        <span class="score-label">书签</span>
+        <div class="rule-switch">
+          <button v-for="(label, value) in { yes: '有书签', no: '无书签' }" :key="value"
+            :aria-pressed="rules.bookmark === value" @click="setRule('bookmark', rules.bookmark === value ? null : value)">
+            {{ label }}
+          </button>
+        </div>
+        <div v-if="!isVideoMode" class="range-row">
+          <span>页数</span>
+          <input aria-label="最少页数" placeholder="不限" type="number" min="1" :value="rules.minPages" @input="numberRule('minPages', $event)">
+          至
+          <input aria-label="最多页数" placeholder="不限" type="number" min="1" :value="rules.maxPages" @input="numberRule('maxPages', $event)">
+        </div>
+        <div v-if="rules.minPages > rules.maxPages" class="score-hint">最少页数不能大于最多页数</div>
+        <label v-for="(label, key) in { addedDays: '最近导入', staleDays: '至少未访问' }" :key="key" class="range-row">
+          <span>{{ label }}</span>
+          <input type="number" min="1" placeholder="不限" :value="rules[key]" @input="numberRule(key, $event)">天
+        </label>
       </div>
       <slot v-if="activeTab === 'extra'" name="extra" />
     </div>
@@ -193,8 +222,58 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 
+import { ruleLabels } from './mediaFilters'
+
+const rules = defineModel('rules', { type: Object, default: () => ({}) })
+const rulesSummary = computed(() => ruleLabels(rules.value, props.tags, props.lists))
+const groups = {
+  tags: ['includeTags', 'anyTags', 'excludeTags'],
+  authors: ['allAuthors', 'selectedAuthors', 'excludeAuthors'],
+  lists: ['allLists', 'selectedListIds', 'excludeLists']
+}
+const operation = ref({ tags: 'includeTags', authors: 'selectedAuthors', lists: 'selectedListIds' })
+
+function setRule(key, value) {
+  const next = { ...rules.value }
+  if (value && (!Array.isArray(value) || value.length)) next[key] = value
+  else delete next[key]
+  rules.value = next
+}
+
+function numberRule(key, event) {
+  setRule(key, Math.max(0, Math.trunc(Number(event.target.value))))
+}
+
+function selectStatus(value) {
+  const old = props.unreadOnly ? 'unread' : rules.value.status
+  updateUnreadOnly(false)
+  setRule('status', old === value ? null : value)
+}
+
+function relationClass(id, tab) {
+  const index = groups[tab].findIndex(key => (props[key] || rules.value[key])?.includes(id))
+  if (index < 0) return ''
+  if (tab === 'tags' && index !== 1) return getTagType(id)
+  return index === 2 ? 'rule-excluded' : index === 0 ? 'rule-required' : 'rule-any'
+}
+
+function choose(id) {
+  const tab = activeTab.value
+  const choice = operation.value[tab]
+  if (choice === 'includeTags' && !rules.value.anyTags?.includes(id)) return toggleTag(id)
+  const next = { ...rules.value }
+  for (const key of groups[tab]) {
+    const old = props[key] || next[key] || []
+    if (key !== choice && !old.includes(id)) continue
+    const values = key === choice && !old.includes(id) ? [...old, id] : old.filter(x => x !== id)
+    if (props[key]) emit('update:' + key, values)
+    else if (values.length) next[key] = values
+    else delete next[key]
+  }
+  rules.value = next
+}
+
 const props = defineProps({
-  allowVideoUnread: Boolean,
   extraTab: String,
   extraActive: Boolean,
   tags: {
@@ -270,18 +349,15 @@ const activeTab = ref('tags')
 const tagSearch = ref('')
 const authorSearch = ref('')
 
-const showUnreadFilter = computed(() => !props.isVideoMode || props.allowVideoUnread)
 
 const tabs = computed(() => {
   const baseTabs = [
     { id: 'tags', name: '标签' },
-    { id: 'authors', name: '作者' },
+    { id: 'authors', name: props.isVideoMode ? '演员' : '作者' },
     { id: 'lists', name: '清单' },
     { id: 'score', name: '最低评分' }
   ]
-  if (showUnreadFilter.value) {
-    baseTabs.push({ id: 'unread', name: '未读' })
-  }
+  baseTabs.push({ id: 'unread', name: '状态与范围' })
   if (props.extraTab) baseTabs.push({ id: 'extra', name: props.extraTab })
   return baseTabs
 })
@@ -295,13 +371,14 @@ watch(tabs, (value) => {
 
 const hasSelection = computed(() => {
   return (
+    rulesSummary.value.length ||
     props.extraActive ||
     props.includeTags.length > 0 ||
     props.excludeTags.length > 0 ||
     props.selectedAuthors.length > 0 ||
     props.selectedListIds.length > 0 ||
     normalizedMinScore.value > 0 ||
-    (showUnreadFilter.value && props.unreadOnly)
+    props.unreadOnly
   )
 })
 
@@ -416,32 +493,10 @@ function removeExcludeTag(tagId) {
   emitChange(props.includeTags, newExcludeTags)
 }
 
-function toggleAuthor(author) {
-  let newAuthors
-  if (props.selectedAuthors.includes(author)) {
-    newAuthors = props.selectedAuthors.filter(a => a !== author)
-  } else {
-    newAuthors = [...props.selectedAuthors, author]
-  }
-  emit('update:selectedAuthors', newAuthors)
-  emitChange(props.includeTags, props.excludeTags, newAuthors)
-}
-
 function removeAuthor(author) {
   const newAuthors = props.selectedAuthors.filter(a => a !== author)
   emit('update:selectedAuthors', newAuthors)
   emitChange(props.includeTags, props.excludeTags, newAuthors)
-}
-
-function toggleList(listId) {
-  let newListIds
-  if (props.selectedListIds.includes(listId)) {
-    newListIds = props.selectedListIds.filter(id => id !== listId)
-  } else {
-    newListIds = [...props.selectedListIds, listId]
-  }
-  emit('update:selectedListIds', newListIds)
-  emitChange(props.includeTags, props.excludeTags, props.selectedAuthors, newListIds)
 }
 
 function removeList(listId) {
@@ -499,6 +554,7 @@ function emitChange(
 }
 
 function handleClear() {
+  rules.value = {}
   emit('clear')
   emit('update:includeTags', [])
   emit('update:excludeTags', [])
@@ -518,6 +574,19 @@ function handleClear() {
 </script>
 
 <style scoped>
+.rule-switch, .range-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.rule-switch { padding: 4px; background: var(--surface-3); border-radius: 12px; }
+.filter-content > .rule-switch { margin-bottom: 12px; }
+.rule-switch button, .range-row input { flex: 1; min-width: 0; min-height: 36px; border-radius: 9px; border: 1px solid transparent; color: inherit; background: transparent; }
+.rule-switch button { cursor: pointer; padding: 4px; }
+.rule-switch button[aria-pressed=true], .range-row input { border-color: var(--border-soft); background: var(--surface-1); color: var(--brand-500); }
+.range-row input { padding: 0 10px; }
+.range-row span { min-width: 5em; }
+.filter-content .rule-required { color: #12966e; border-color: currentColor; }
+.filter-content .rule-excluded { color: #e25365; border-color: currentColor; }
+.filter-content .rule-any { color: var(--brand-500); border-color: currentColor; }
+button.selected-badge { border: 0; cursor: pointer; overflow-wrap: anywhere; white-space: normal; }
+
 .advanced-filter {
   background: var(--surface-2);
   border-radius: 12px;

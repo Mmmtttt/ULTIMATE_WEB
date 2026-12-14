@@ -3,7 +3,8 @@
 提供备份状态查询和手动恢复功能
 """
 
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, send_file
+from application import library_maintenance as maintenance
 from infrastructure.backup_manager import backup_factory
 from infrastructure.logger import app_logger, error_logger
 from core.constants import JSON_FILE, RECOMMENDATION_JSON_FILE, VIDEO_JSON_FILE, VIDEO_RECOMMENDATION_JSON_FILE
@@ -32,6 +33,30 @@ def error_response(code, msg):
         "msg": msg,
         "data": None
     })
+
+
+@backup_bp.route('/library/health', methods=['GET', 'POST'])
+def library_health():
+    return success_response(maintenance.scan(request.method == 'POST'))
+
+
+@backup_bp.route('/library/snapshots', methods=['GET', 'POST'])
+@backup_bp.route('/library/snapshots/<key>', methods=['GET', 'POST', 'DELETE'])
+def library_snapshots(key=None):
+    try:
+        if key is None:
+            return success_response(maintenance.create_snapshot() if request.method == 'POST' else maintenance.snapshots())
+        if request.method == 'DELETE':
+            maintenance.snapshot_path(key).unlink()
+            return success_response()
+        if request.method == 'POST':
+            if (request.get_json(silent=True) or {}).get('confirm') != key:
+                return error_response(400, '请确认恢复')
+            return success_response(maintenance.restore_snapshot(key))
+        return send_file(maintenance.snapshot_path(key), as_attachment=True, download_name='library-' + key + '.zip')
+    except Exception:
+        error_logger.exception('媒体库备份操作失败')
+        return error_response(400, '备份操作失败，请检查快照、数据完整性和可用空间')
 
 
 @backup_bp.route('/info', methods=['GET'])

@@ -27,6 +27,7 @@ class CatalogQueryService:
         authors: Iterable[Any] | None = None,
         list_ids: Iterable[Any] | None = None,
         unread_only: bool = False,
+        rules=None,
         page: int = 1,
         page_size: int = 24,
         include_available_authors: bool = False,
@@ -45,6 +46,7 @@ class CatalogQueryService:
                 authors=authors,
                 list_ids=list_ids,
                 unread_only=unread_only,
+                rules=rules,
                 page=page,
                 page_size=page_size,
                 include_available_authors=include_available_authors,
@@ -85,6 +87,7 @@ class CatalogQueryService:
         authors: Iterable[Any] | None = None,
         list_ids: Iterable[Any] | None = None,
         unread_only: bool = False,
+        rules=None,
     ) -> Dict[str, Any] | None:
         try:
             result = self._index.query_matching_items(
@@ -100,6 +103,7 @@ class CatalogQueryService:
                 authors=authors,
                 list_ids=list_ids,
                 unread_only=unread_only,
+                rules=rules,
             )
             if result is None:
                 return None

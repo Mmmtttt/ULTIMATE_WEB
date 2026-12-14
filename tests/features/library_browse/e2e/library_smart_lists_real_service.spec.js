@@ -89,18 +89,9 @@ test("real service smart lists restore, reopen, isolate comic/video modes, and d
     .toBeTruthy();
   await saveUnappliedAdvancedFilter(page, comicName, apiRequests);
 
-  const comicSaveRequest = apiRequests.find((item) => {
-    if (item.method !== "PUT" || !item.url.includes("/api/v1/ui-state")) return false;
-    try {
-      const body = JSON.parse(item.body || "{}");
-      return body.scope?.startsWith("smart_lists_")
-        && body.state?.items?.some((entry) => entry.name === comicName);
-    } catch {
-      return false;
-    }
-  });
-  expect(comicSaveRequest, "save should use the real ui-state endpoint").toBeTruthy();
-  const savedComic = JSON.parse(comicSaveRequest.body).state.items.find((entry) => entry.name === comicName);
+  const saves = () => apiRequests.filter(item => item.method === "PUT" && item.url.endsWith("/ui-state/smart-lists"))
+    .map(item => JSON.parse(item.body));
+  const savedComic = saves().find(item => item.name === comicName);
   expect(savedComic.source).toBe("library");
   expect(savedComic.contentType).toBe("comic");
   expect(savedComic.state.searchKeyword).toBe(comicKeyword);
@@ -140,18 +131,7 @@ test("real service smart lists restore, reopen, isolate comic/video modes, and d
     .toBeTruthy();
   await saveCurrentSmartList(page, videoName);
 
-  const videoSaveRequest = apiRequests.find((item) => {
-    if (item.method !== "PUT" || !item.url.includes("/api/v1/ui-state")) return false;
-    try {
-      const body = JSON.parse(item.body || "{}");
-      return body.scope === JSON.parse(comicSaveRequest.body).scope
-        && body.state?.items?.some((entry) => entry.name === videoName);
-    } catch {
-      return false;
-    }
-  });
-  expect(videoSaveRequest, "video rule should be saved in the same space scope").toBeTruthy();
-  const smartItems = JSON.parse(videoSaveRequest.body).state.items;
+  const smartItems = saves();
   expect(smartItems.find((entry) => entry.name === comicName).contentType).toBe("comic");
   expect(smartItems.find((entry) => entry.name === videoName).contentType).toBe("video");
   expect(smartItems.find((entry) => entry.name === videoName).state.searchKeyword).toBe(videoKeyword);
@@ -172,16 +152,9 @@ test("real service smart lists restore, reopen, isolate comic/video modes, and d
 
   await deleteSmartListFromManage(page, comicName);
   await deleteSmartListFromManage(page, videoName);
-  const smartListWrites = apiRequests.filter((item) => {
-    if (item.method !== "PUT" || !item.url.includes("/api/v1/ui-state")) return false;
-    try {
-      const body = JSON.parse(item.body || "{}");
-      return body.scope?.startsWith("smart_lists_");
-    } catch {
-      return false;
-    }
-  });
-  expect(smartListWrites.length).toBeGreaterThanOrEqual(4);
-  const finalSmartListState = JSON.parse(smartListWrites.at(-1).body).state;
-  expect(finalSmartListState.items).toEqual([]);
+  const deletes = apiRequests.filter(item => item.method === "DELETE" && item.url.endsWith("/ui-state/smart-lists"));
+  expect(deletes).toHaveLength(2);
+  await Promise.all([page.waitForResponse("**/ui-state/smart-lists"), page.reload()]);
+  await expect(page.locator(".smart-list-section .van-cell", { hasText: comicName })).toHaveCount(0);
+  await expect(page.locator(".smart-list-section .van-cell", { hasText: videoName })).toHaveCount(0);
 });

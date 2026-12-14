@@ -170,8 +170,9 @@
       @apply="applyDraft"
     >
       <template #footer="{ draft }">
-        <van-button block plain type="primary" @click="openSmartListSaveDialog(draft)">
-          保存为智能清单
+        <van-button block plain type="primary" :disabled="draft.rules?.minPages > draft.rules?.maxPages"
+          @click="openSmartListSaveDialog(draft)">
+          {{ editingSmart ? '更新智能清单' : '保存为智能清单' }}
         </van-button>
       </template>
     </MediaFilterPopup>
@@ -223,10 +224,11 @@
 
     <van-dialog
       v-model:show="showSmartListDialog"
-      title="保存为智能清单"
+      :title="editingSmart ? '更新智能清单' : '保存为智能清单'"
       show-cancel-button
       :before-close="beforeSaveSmartList"
     >
+      <van-field v-if="editingSmart" v-model="smartKeyword" label="关键词" placeholder="不限" clearable />
       <van-field v-model="smartListName" label="名称" placeholder="例如：待导入高分推荐" maxlength="40" />
     </van-dialog>
   </div>
@@ -235,13 +237,13 @@
 <script setup>
 import { ref, computed, watch, onMounted, toRefs } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { useModeStore, useRecommendationStore, useVideoRecommendationStore, useListStore, useTagStore, useImportTaskStore, useConfigStore, useAuthStore } from '@/stores'
+import { useModeStore, useRecommendationStore, useVideoRecommendationStore, useListStore, useTagStore, useImportTaskStore, useConfigStore } from '@/stores'
 import { uiStateApi, librarySyncApi } from '@/api'
 import MediaGrid from '@/components/common/MediaGrid.vue'
 import AppPagination from '@/components/common/AppPagination.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import MediaFilterPopup from '@/components/filter/MediaFilterPopup.vue'
-import { mediaFilters, mediaFilterQuery, mediaFilterLists } from '@/components/filter/mediaFilters'
+import { mediaFilters, mediaFilterQuery, mediaFilterLists, ruleLabels } from '@/components/filter/mediaFilters'
 import ContentOrderEditor from '@/components/common/ContentOrderEditor.vue'
 import { showToast } from 'vant'
 import { usePersistentPage } from '@/composables/useClientPagination'
@@ -272,7 +274,7 @@ const listStore = useListStore()
 const tagStore = useTagStore()
 const importTaskStore = useImportTaskStore()
 const configStore = useConfigStore()
-const authStore = useAuthStore()
+const editingSmart = ref(null)
 
 // State
 const showSortPanel = ref(false)
@@ -282,6 +284,7 @@ const showBatchListPopup = ref(false)
 const showCustomOrderEditor = ref(false)
 const showSmartListDialog = ref(false)
 const smartListName = ref('')
+const smartKeyword = ref('')
 const isManageMode = ref(false)
 const selectedIds = ref([])
 const selectedItemMap = ref({})
@@ -354,6 +357,7 @@ function buildPersistedStatePayload(filters = filterState.value) {
     payload.selectedAuthors.length === 0 &&
     payload.selectedListIds.length === 0 &&
     Number(payload.minScore) <= 0 &&
+    !Object.keys(payload.rules || {}).length &&
     !payload.unreadOnly &&
     !payload.searchKeyword &&
     !payload.sortField
@@ -399,6 +403,7 @@ async function restoreViewState(currentVersion, restoreKeyword) {
     if (currentVersion !== initVersion.value || scope !== getUiStateScope()) return
     parsed = response?.data?.state
   }
+  filterState.value.rules = parsed?.rules || {}
   const restored = restoreKeyword(parsed?.searchKeyword)
   if (!parsed) {
     tempIncludeTags.value = []
@@ -603,7 +608,7 @@ const activeFilters = computed(() => {
     })
   }
 
-  return filters
+  return [...filters, ...ruleLabels(filterState.value.rules, availableTags.value, availableLists.value)]
 })
 
 const menuActions = [
@@ -648,9 +653,11 @@ function applyDraft(draft) {
 }
 
 const smartListFilters = ref(null)
+watch(showFilterPanel, open => { if (!open) editingSmart.value = null })
 function openSmartListSaveDialog(filters = filterState.value) {
   smartListFilters.value = filters
-  smartListName.value = ''
+  smartKeyword.value = searchKeyword.value
+  smartListName.value = editingSmart.value?.name || ''
   showSmartListDialog.value = true
 }
 
@@ -662,12 +669,20 @@ async function beforeSaveSmartList(action) {
     return false
   }
   try {
-    await saveSmartList(authStore.mode, uiStateClientId, {
+    const state = buildPersistedStatePayload(smartListFilters.value) || mediaFilters()
+    state.searchKeyword = smartKeyword.value.trim()
+    await saveSmartList({
+      ...(editingSmart.value || {}),
       name,
       source: 'preview',
       contentType: isVideoMode.value ? 'video' : 'comic',
-      state: buildPersistedStatePayload(smartListFilters.value) || { searchKeyword: '', ...mediaFilters() },
+      state,
     })
+    if (editingSmart.value) {
+      searchKeyword.value = state.searchKeyword
+      await applyDraft(smartListFilters.value)
+      editingSmart.value = null
+    }
     showToast('智能清单已保存')
     smartListName.value = ''
     return true
@@ -867,6 +882,7 @@ async function batchAddToLists() {
 }
 
 async function clearAllFilters() {
+  filterState.value.rules = {}
   tempIncludeTags.value = []
   tempExcludeTags.value = []
   tempSelectedAuthors.value = []
@@ -882,7 +898,9 @@ async function clearAllFilters() {
 
 async function removeFilter(filter) {
   clearSelection()
-  if (filter.type === 'includeTag') {
+  if (filter.type === 'rules') {
+    delete filterState.value.rules[filter.value]
+  } else if (filter.type === 'includeTag') {
     tempIncludeTags.value = tempIncludeTags.value.filter(id => id !== filter.value)
   } else if (filter.type === 'excludeTag') {
     tempExcludeTags.value = tempExcludeTags.value.filter(id => id !== filter.value)
@@ -1014,16 +1032,18 @@ async function initializePage(force = false) {
   const { restoreKeyword, loadRestored } = beginRestore()
   await restoreViewState(currentVersion, restoreKeyword)
   if (currentVersion !== initVersion.value) return
+  editingSmart.value = null
   const smartListId = String(route.query.smartListId || '').trim()
   if (smartListId) {
     try {
-      const smartList = (await loadSmartLists(authStore.mode, uiStateClientId))
+      const smartList = (await loadSmartLists())
         .find((item) => String(item?.id) === smartListId)
       if (currentVersion !== initVersion.value) return
       if (smartList?.source === 'preview' && smartList.contentType === (isVideoMode.value ? 'video' : 'comic')) {
         restoreKeyword(smartList.state?.searchKeyword)
         applySmartListState(smartList.state)
-        router.replace({ query: { ...route.query, smartListId: undefined } })
+        if (route.query.edit === '1') editingSmart.value = smartList
+        router.replace({ query: { ...route.query, smartListId: undefined, edit: undefined } })
       }
     } catch (error) {
       if (currentVersion !== initVersion.value) return
@@ -1039,11 +1059,13 @@ async function initializePage(force = false) {
 
   await loadRestored(force)
   if (currentVersion !== initVersion.value) return
-  sanitizeFilterStateForCurrentMode()
+  if (!smartListId) sanitizeFilterStateForCurrentMode()
+  if (editingSmart.value) showFilterPanel.value = true
   pageWatchReady.value = true
 }
 
 function applySmartListState(state = {}) {
+  filterState.value.rules = { ...state.rules }
   tempIncludeTags.value = Array.isArray(state.includeTags) ? [...state.includeTags] : []
   tempExcludeTags.value = Array.isArray(state.excludeTags) ? [...state.excludeTags] : []
   tempSelectedAuthors.value = Array.isArray(state.selectedAuthors) ? [...state.selectedAuthors] : []

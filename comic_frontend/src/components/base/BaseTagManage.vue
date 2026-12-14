@@ -116,10 +116,10 @@
           <div class="content-select-grid">
             <div 
               v-for="item in pagedContentList" 
-              :key="item.id" 
+              :key="contentKey(item)"
               class="content-select-item"
-              :class="{ selected: selectedContentIds.includes(item.id) }"
-              @click="toggleContentSelection(item.id)"
+              :class="{ selected: selectedContentIds.includes(contentKey(item)) }"
+              @click="toggleContentSelection(contentKey(item))"
             >
               <van-image 
                 :src="getCoverUrl(item)" 
@@ -128,7 +128,7 @@
               />
               <div class="content-title-line">{{ item.title }}</div>
               <div v-if="item.code" class="content-code-line">{{ item.code }}</div>
-              <div class="select-check" v-if="selectedContentIds.includes(item.id)">
+              <div class="select-check" v-if="selectedContentIds.includes(contentKey(item))">
                 <van-icon name="success" />
               </div>
             </div>
@@ -272,6 +272,7 @@
           </template>
         </van-nav-bar>
         <AdvancedFilter
+          v-model:rules="draftRules"
           v-model:include-tags="tempBatchIncludeTags"
           v-model:exclude-tags="tempBatchExcludeTags"
           v-model:selected-authors="tempBatchSelectedAuthors"
@@ -297,6 +298,7 @@
 </template>
 
 <script setup>
+import { useRuleMatches } from '@/components/filter/useRuleMatches'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast, showConfirmDialog } from 'vant'
@@ -358,6 +360,7 @@ const editTagName = ref('')
 const editingTag = ref(null)
 const tagListKeyword = ref('')
 const batchTagKeyword = ref('')
+const contentKey = item => item.source + ':' + item.id
 const selectedContentIds = ref([])
 const selectedTagIds = ref([])
 const showBatchTaskSheet = ref(false)
@@ -376,6 +379,7 @@ const tempBatchSelectedListIds = ref([])
 const tempBatchUnreadOnly = ref(false)
 
 const currentContentType = computed(() => (modeStore.isVideoMode ? 'video' : 'comic'))
+const { rules, draftRules, matchesRules } = useRuleMatches(currentContentType)
 const isVideo = computed(() => currentContentType.value === 'video')
 
 const pageTitle = computed(() => isVideo.value ? '视频标签管理' : '标签管理')
@@ -405,6 +409,7 @@ const availableBatchLists = computed(() => listStore.lists
 
 const hasBatchFilter = computed(() => (
   (batchMinScore.value !== null && batchMinScore.value > 0)
+  || Object.keys(rules.value).length
   || batchIncludeTags.value.length > 0
   || batchExcludeTags.value.length > 0
   || batchSelectedAuthors.value.length > 0
@@ -425,6 +430,7 @@ function itemMatchesBatchLists(item) {
 }
 
 const filteredContentList = computed(() => contentList.value.filter((item) => {
+  if (!matchesRules(item)) return false
   if (batchMinScore.value !== null && batchMinScore.value > 0 && Number(item.score || 0) < batchMinScore.value) {
     return false
   }
@@ -474,6 +480,7 @@ function persistBrowseState() {
   if (batchExcludeTags.value.length > 0) payload.batchExcludeTags = [...batchExcludeTags.value]
   if (batchSelectedAuthors.value.length > 0) payload.batchSelectedAuthors = [...batchSelectedAuthors.value]
   if (batchSelectedListIds.value.length > 0) payload.batchSelectedListIds = [...batchSelectedListIds.value]
+  if (Object.keys(rules.value).length) payload.rules = rules.value
   if (batchUnreadOnly.value) payload.batchUnreadOnly = true
 
   if (Object.keys(payload).length === 0) {
@@ -503,6 +510,7 @@ function restoreBrowseState() {
   batchSelectedAuthors.value = Array.isArray(parsed.batchSelectedAuthors) ? [...parsed.batchSelectedAuthors] : []
   batchSelectedListIds.value = Array.isArray(parsed.batchSelectedListIds) ? [...parsed.batchSelectedListIds] : []
   batchUnreadOnly.value = Boolean(parsed.batchUnreadOnly)
+  rules.value = parsed.rules || {}
   tempBatchMinScore.value = batchMinScore.value || 0
   tempBatchIncludeTags.value = [...batchIncludeTags.value]
   tempBatchExcludeTags.value = [...batchExcludeTags.value]
@@ -521,11 +529,11 @@ const canBatchRemove = computed(() => {
 
 const selectedContentItems = computed(() => {
   const selectedIdSet = new Set(selectedContentIds.value)
-  return contentList.value.filter((item) => selectedIdSet.has(item.id))
+  return contentList.value.filter((item) => selectedIdSet.has(contentKey(item)))
 })
 
 const isAllContentSelected = computed(() => {
-  return isAllSelected(selectedContentIds.value, filteredContentList.value, (item) => item.id)
+  return isAllSelected(selectedContentIds.value, filteredContentList.value, (item) => contentKey(item))
 })
 
 const batchTaskActions = computed(() => {
@@ -593,11 +601,13 @@ async function fetchTagList() {
 }
 
 async function fetchContentList() {
+  const type = currentContentType.value
   try {
     const response = isVideo.value 
       ? await props.tagApi.getAllVideos()
       : await props.tagApi.getAllComics()
     
+    if (type !== currentContentType.value) return
     if (response.code === 200) {
       if (isVideo.value) {
         const homeVideos = response.data.home_videos || []
@@ -711,11 +721,12 @@ function toggleSelectAllContent() {
     return
   }
   const selected = new Set(selectedContentIds.value)
-  filteredContentList.value.forEach((item) => selected.add(item.id))
+  filteredContentList.value.forEach((item) => selected.add(contentKey(item)))
   selectedContentIds.value = [...selected]
 }
 
 function applyBatchFilterAndClose() {
+  rules.value = { ...draftRules.value }
   batchMinScore.value = tempBatchMinScore.value > 0 ? tempBatchMinScore.value : null
   batchIncludeTags.value = [...tempBatchIncludeTags.value]
   batchExcludeTags.value = [...tempBatchExcludeTags.value]
@@ -728,6 +739,8 @@ function applyBatchFilterAndClose() {
 }
 
 function clearBatchFilters() {
+  rules.value = {}
+  draftRules.value = {}
   batchMinScore.value = null
   batchIncludeTags.value = []
   batchExcludeTags.value = []
@@ -799,7 +812,7 @@ async function batchAddTags() {
     })
     
     const contentData = contentList.value
-      .filter(c => selectedContentIds.value.includes(c.id))
+      .filter(c => selectedContentIds.value.includes(contentKey(c)))
       .map(c => ({ id: c.id, source: c.source }))
     
     const response = isVideo.value
@@ -828,7 +841,7 @@ async function batchRemoveTags() {
     })
     
     const contentData = contentList.value
-      .filter(c => selectedContentIds.value.includes(c.id))
+      .filter(c => selectedContentIds.value.includes(contentKey(c)))
       .map(c => ({ id: c.id, source: c.source }))
     
     const response = isVideo.value
@@ -851,15 +864,18 @@ async function batchRemoveTags() {
 onMounted(async () => {
   restoreBrowseState()
   await fetchTagList()
-  await fetchContentList()
   await listStore.fetchLists()
+})
+
+watch(activeTab, index => {
+  if (index === tabs.value.length) fetchContentList()
 })
 
 watch(contentList, (nextItems) => {
   selectedContentIds.value = keepSelectionWithinItems(
     selectedContentIds.value,
     nextItems,
-    (item) => item.id
+    (item) => contentKey(item)
   )
 })
 
@@ -867,7 +883,7 @@ watch(filteredContentList, (nextItems) => {
   selectedContentIds.value = keepSelectionWithinItems(
     selectedContentIds.value,
     contentList.value,
-    (item) => item.id
+    (item) => contentKey(item)
   )
   if (nextItems.length === 0) {
     goFirst()
@@ -876,6 +892,7 @@ watch(filteredContentList, (nextItems) => {
 
 watch(showBatchFilterPanel, (visible) => {
   if (!visible) return
+  draftRules.value = { ...rules.value }
   tempBatchMinScore.value = batchMinScore.value || 0
   tempBatchIncludeTags.value = [...batchIncludeTags.value]
   tempBatchExcludeTags.value = [...batchExcludeTags.value]
@@ -885,6 +902,7 @@ watch(showBatchFilterPanel, (visible) => {
 })
 
 watch(() => modeStore.currentMode, async () => {
+  rules.value = {}
   activeTab.value = 0
   currentPage.value = 1
   tagListKeyword.value = ''
@@ -899,7 +917,6 @@ watch(() => modeStore.currentMode, async () => {
   selectedTagIds.value = []
   contentList.value = []
   await fetchTagList()
-  await fetchContentList()
 })
 
 watch([
@@ -912,7 +929,8 @@ watch([
   batchExcludeTags,
   batchSelectedAuthors,
   batchSelectedListIds,
-  batchUnreadOnly
+  batchUnreadOnly,
+  rules
 ], () => {
   persistBrowseState()
 }, { deep: true })

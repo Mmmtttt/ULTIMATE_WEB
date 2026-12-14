@@ -20,7 +20,7 @@ test("comic feed filters, steps to the next page and opens the same page it book
   await openControls(page);
   await page.getByText("筛选", { exact: true }).click();
   const panel = page.locator(".filter-panel");
-  await expect(panel.locator(".tab-btn")).toHaveText(["标签", "作者", "清单", "最低评分", "未读", "推荐偏好"]);
+  await expect(panel.locator(".tab-btn")).toHaveText(["标签", "作者", "清单", "最低评分", "状态与范围", "推荐偏好"]);
   await panel.locator(".tag-item").first().click();
   await panel.getByText("作者", { exact: true }).click();
   await panel.locator(".author-item").first().click();
@@ -29,8 +29,8 @@ test("comic feed filters, steps to the next page and opens the same page it book
   await panel.locator(".list-item").nth(1).click();
   await panel.locator(".tab-btn", { hasText: "最低评分" }).click();
   await panel.locator(".van-stepper__plus").click();
-  await panel.getByText("未读", { exact: true }).click();
-  await panel.locator(".van-switch").click();
+  await panel.getByText("状态与范围", { exact: true }).click();
+  await panel.getByRole("button", { name: "未读", exact: true }).click();
   await panel.getByText("推荐偏好", { exact: true }).click();
   await page.getByText("高分优先").click();
   const refresh = page.waitForRequest("**/feed/session/refresh");
@@ -41,7 +41,7 @@ test("comic feed filters, steps to the next page and opens the same page it book
   expect(filters.authors).toHaveLength(1);
   expect(filters.list_ids).toHaveLength(2);
   expect(filters.min_score).toBe(0.5);
-  expect(filters.unread_only).toBe(1);
+  expect(JSON.parse(filters.rules).status).toBe("unread");
   await expect(page.locator(".feed-overlay")).toBeHidden();
   await openControls(page);
   await page.getByLabel("下一页").click();

@@ -25,30 +25,17 @@ test("tag management creates new tag via API", async ({ page }) => {
   await page.goto("/tags");
   await expect(page.getByText("标签管理")).toBeVisible();
 
-  const addButton = page.getByRole("button", { name: /添加|新建/ });
-  if (await addButton.isVisible()) {
-    await addButton.click();
-
-    const nameInput = page.locator('input[placeholder*="标签名"]').first();
-    if (await nameInput.isVisible()) {
-      await nameInput.fill("E2E Test Tag");
-      const saveButton = page.getByRole("button", { name: /保存|确定/ });
-      await saveButton.click();
-
-      await expect
-        .poll(
-          () =>
-            hasApiCall(
-              apiRequests,
-              (item) =>
-                item.url.includes("/api/v1/tag/add") &&
-                item.method === "POST",
-            ),
-          { timeout: 5000 },
-        )
-        .toBeTruthy();
-    }
-  }
+  const name = "Test-" + Date.now().toString(36);
+  await page.locator(".nav-add-button").click();
+  const dialog = page.locator(".tag-dialog").filter({ hasText: "添加标签" });
+  await dialog.getByPlaceholder("请输入标签名称").fill(name);
+  await dialog.getByRole("button", { name: "确定" }).click();
+  await expect.poll(() => hasApiCall(apiRequests, item =>
+    item.url.includes("/api/v1/tag/add") && item.method === "POST" &&
+    JSON.parse(item.body).tag_name === name
+  )).toBeTruthy();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
 });
 
 /**

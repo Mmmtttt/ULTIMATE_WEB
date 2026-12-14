@@ -300,7 +300,6 @@ import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { syncApi, transferApi } from '@/api'
 import { resolveBackendOrigin } from '@/runtime/endpoint'
 import { useAuthStore } from '@/stores/auth'
-import { useListStore } from '@/stores/list'
 
 const inviteTtlMinutes = ref(10)
 const creatingInvite = ref(false)
@@ -316,7 +315,6 @@ const taskPollingTokens = ref({})
 const pageAlive = ref(true)
 const isDesktopListScopePopup = ref(false)
 const authStore = useAuthStore()
-const listStore = useListStore()
 const showListScopePopup = ref(false)
 const listScopePeer = ref(null)
 const loadingListScopeOptions = ref(false)
@@ -797,13 +795,8 @@ async function openListScopeDialog(peer, direction = 'push') {
   loadingListScopeOptions.value = true
   try {
     listScopeDirection.value = directionKey
-    if (directionKey === 'pull') {
-      const res = await syncApi.getListScopeOptions(peerId)
-      listScopeOptions.value = Array.isArray(res?.data) ? res.data : []
-    } else {
-      await listStore.fetchLists()
-      listScopeOptions.value = Array.isArray(listStore.lists) ? listStore.lists : []
-    }
+    const res = await syncApi.getListScopeOptions(directionKey === 'pull' ? peerId : '')
+    listScopeOptions.value = Array.isArray(res?.data) ? res.data : []
     listScopePeer.value = peer
     listScopeKeyword.value = ''
     const firstOption = filteredListScopeOptions.value[0]

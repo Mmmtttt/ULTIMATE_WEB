@@ -547,7 +547,8 @@ class VideoAppService(BaseContentAppService):
         paginate: bool = False,
         summary_only: bool = False,
         include_available_authors: bool = False,
-        include_storage_usage: bool = False
+        include_storage_usage: bool = False,
+        rules=None,
     ) -> ServiceResult:
         try:
             if paginate and not include_storage_usage:
@@ -577,7 +578,7 @@ class VideoAppService(BaseContentAppService):
                     include_tags=include_tags,
                     exclude_tags=exclude_tags,
                     authors=authors,
-                    list_ids=list_ids,
+                    list_ids=list_ids, rules=rules,
                     page=page,
                     page_size=page_size,
                     include_available_authors=include_available_authors,
@@ -596,6 +597,7 @@ class VideoAppService(BaseContentAppService):
 
             videos = filter_media_items(
                 videos, include_tags=include_tags, exclude_tags=exclude_tags, authors=authors,
+                rules=rules, media_type="video", source="local",
                 list_ids=list_ids, min_score=min_score, max_score=max_score, include_deleted=include_deleted,
             )
             if keyword:

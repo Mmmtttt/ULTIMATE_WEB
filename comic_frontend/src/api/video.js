@@ -10,7 +10,7 @@ function encodeRequiredPlatform(platform) {
 
 export const videoApi = {
   getList(params = {}) {
-    return request.get('/v1/video/list', { params })
+    return request.get('/v1/video/list', { params, paramsSerializer: { indexes: null } })
   },
 
   updateCustomOrder(videoIds = []) {
@@ -213,7 +213,7 @@ export const videoApi = {
   },
   
   getVideoRecommendationList(params = {}) {
-    return request.get('/v1/video/recommendation/list', { params })
+    return request.get('/v1/video/recommendation/list', { params, paramsSerializer: { indexes: null } })
   },
 
   updateVideoRecommendationCustomOrder(videoIds = []) {

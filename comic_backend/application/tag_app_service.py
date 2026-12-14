@@ -345,6 +345,8 @@ class TagAppService:
                     "total_page": c.total_page,
                     "score": c.score,
                     "tags": [{"id": tid, "name": tag_map.get(tid, tid)} for tid in c.tag_ids],
+                    "list_ids": getattr(c, "list_ids", []),
+                    "current_page": getattr(c, "current_page", 1),
                     "tag_ids": c.tag_ids,
                     "source": "home"
                 }
@@ -361,6 +363,8 @@ class TagAppService:
                     "total_page": r.total_page,
                     "score": r.score,
                     "tags": [{"id": tid, "name": tag_map.get(tid, tid)} for tid in r.tag_ids],
+                    "list_ids": getattr(r, "list_ids", []),
+                    "current_page": getattr(r, "current_page", 1),
                     "tag_ids": r.tag_ids,
                     "source": "recommendation"
                 }
@@ -398,6 +402,8 @@ class TagAppService:
                     "date": v.date,
                     "score": v.score,
                     "tags": [{"id": tid, "name": tag_map.get(tid, tid)} for tid in v.tag_ids],
+                    "list_ids": getattr(v, "list_ids", []),
+                    "actors": getattr(v, "actors", []),
                     "tag_ids": v.tag_ids,
                     "source": "home"
                 }
@@ -414,6 +420,8 @@ class TagAppService:
                     "date": r.date,
                     "score": r.score,
                     "tags": [{"id": tid, "name": tag_map.get(tid, tid)} for tid in r.tag_ids],
+                    "list_ids": getattr(r, "list_ids", []),
+                    "actors": getattr(r, "actors", []),
                     "tag_ids": r.tag_ids,
                     "source": "recommendation"
                 }

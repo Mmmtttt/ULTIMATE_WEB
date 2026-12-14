@@ -323,6 +323,18 @@
         <span class="section-note">高级设置</span>
       </div>
 
+      <details class="config-disclosure" @toggle="maintenanceOpen = $event.target.open">
+        <summary class="config-disclosure-summary">
+          <span class="disclosure-icon"><van-icon name="shield-o" size="17" /></span>
+          <span class="disclosure-copy">
+            <strong>媒体库健康与备份</strong>
+            <small>检查文件与关联，备份或恢复当前空间</small>
+          </span>
+          <van-icon name="arrow" size="16" class="disclosure-chevron" />
+        </summary>
+        <div class="disclosure-body"><LibraryMaintenance v-if="maintenanceOpen" /></div>
+      </details>
+
       <details class="config-disclosure">
         <summary class="config-disclosure-summary">
           <span class="disclosure-icon"><van-icon name="lock" size="17" /></span>
@@ -488,6 +500,7 @@
 </template>
 
 <script setup>
+import LibraryMaintenance from '@/components/LibraryMaintenance.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 
@@ -499,6 +512,7 @@ import { useAuthStore, useConfigStore, useRuntimeStore } from '@/stores'
 import ModeSwitch from '@/components/common/ModeSwitch.vue'
 import { useDevice } from '@/composables/useDevice'
 
+const maintenanceOpen = ref(false)
 const configStore = useConfigStore()
 const authStore = useAuthStore()
 const runtimeStore = useRuntimeStore()

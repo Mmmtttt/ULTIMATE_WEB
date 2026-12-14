@@ -100,6 +100,11 @@ def get_recommendation_list():
         summary_only = _parse_bool_arg('summary')
         include_available_authors = _parse_bool_arg('include_available_authors')
         include_storage_usage = _parse_bool_arg('include_storage_usage')
+        from application.media_rules import parse_rules
+        try:
+            rules = parse_rules(request.args.get("rules"))
+        except (ValueError, TypeError):
+            return error_response(400, "筛选条件无效")
         page = request.args.get('page', default=1, type=int)
         page_size = request.args.get('page_size', default=24, type=int)
 
@@ -120,6 +125,7 @@ def get_recommendation_list():
             summary_only=summary_only,
             include_available_authors=include_available_authors,
             include_storage_usage=include_storage_usage,
+            rules=rules,
         )
         if result.success:
             return success_response(result.data)

@@ -8,12 +8,13 @@
     <div class="filter-panel">
       <van-nav-bar title="高级筛选" left-text="关闭" @click-left="show = false">
         <template #right>
-          <van-button type="primary" size="small" :disabled="loading" @click="emit('apply', filters)">确定</van-button>
+          <van-button type="primary" size="small" :disabled="loading || filters.rules?.minPages > filters.rules?.maxPages" @click="emit('apply', filters)">确定</van-button>
         </template>
       </van-nav-bar>
       <van-loading v-if="loading" class="loading" />
       <AdvancedFilter
         v-else
+        v-model:rules="filters.rules"
         v-model:include-tags="filters.includeTags"
         v-model:exclude-tags="filters.excludeTags"
         v-model:selected-authors="filters.selectedAuthors"
@@ -24,7 +25,6 @@
         :authors="authors"
         :lists="lists"
         :is-video-mode="isVideoMode"
-        :allow-video-unread="allowVideoUnread"
         :extra-tab="extraTab"
         :extra-active="extraActive"
         @clear="emit('clear')"
@@ -48,7 +48,6 @@ const props = defineProps({
   authors: Array,
   lists: Array,
   isVideoMode: Boolean,
-  allowVideoUnread: Boolean,
   loading: Boolean,
   extraTab: String,
   extraActive: Boolean
@@ -59,9 +58,7 @@ const filters = ref({})
 watch(show, open => {
   if (!open) return
   // Background refreshes must never read unsaved edits from the popup.
-  filters.value = Object.fromEntries(Object.entries(props.applied).map(([key, value]) =>
-    [key, Array.isArray(value) ? [...value] : value]
-  ))
+  filters.value = JSON.parse(JSON.stringify(props.applied))
 }, { immediate: true })
 </script>
 

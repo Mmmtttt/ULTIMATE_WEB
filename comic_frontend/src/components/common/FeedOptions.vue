@@ -8,13 +8,15 @@
     :lists="lists"
     :loading="loading"
     :is-video-mode="mode === 'video'"
-    allow-video-unread
     :extra-tab="wall ? '' : '推荐偏好'"
     :extra-active="preference !== 'random' || hiddenIds.length > 0"
     @update:show="!$event && emit('close')"
     @clear="resetPreferences"
     @apply="apply"
   >
+    <template v-if="scope.smartName" #footer>
+      <van-cell :title="'智能清单 · ' + scope.smartName" value="取消限定" clickable @click="scope = {}" />
+    </template>
     <template #extra>
       <div class="preferences">
         <button v-for="(name, value) in preferences" :key="value" type="button"
@@ -58,10 +60,14 @@ const tags = ref([])
 const saving = ref(false)
 const loading = ref(true)
 const applied = mediaFilters(props.filters)
+const scope = ref(props.filters.smartName ? {
+  source: props.filters.source, keyword: props.filters.keyword, smartName: props.filters.smartName
+} : {})
 const preference = ref(props.filters.preference || 'random')
 const hiddenIds = ref([...(props.filters.hidden_ids || [])])
 
 function resetPreferences() {
+  scope.value = {}
   preference.value = 'random'
   hiddenIds.value = []
 }
@@ -69,6 +75,7 @@ function resetPreferences() {
 function apply(draft) {
   if (props.wall) return emit('apply', mediaFilterQuery(draft))
   emit('apply', {
+    ...scope.value,
     ...mediaFilterQuery(draft),
     preference: preference.value,
     hidden_ids: hiddenIds.value,

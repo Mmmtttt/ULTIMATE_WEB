@@ -7,6 +7,32 @@ ui_state_bp = Blueprint("ui_state", __name__)
 ui_state_service = UiStateAppService()
 
 
+@ui_state_bp.route("/matching-ids", methods=["POST"])
+def matching_ids():
+    from application.media_selection import matching_ids as resolve
+    from application.media_rules import parse_rules
+    data = request.get_json(silent=True) or {}
+    try:
+        mode = data["mode"]
+        rules = parse_rules(data["rules"])
+        return success_response({src: sorted(resolve(mode, src, {"rules": rules})) for src in ("local", "preview")})
+    except (KeyError, TypeError, ValueError):
+        return error_response(400, "筛选条件无效")
+
+
+@ui_state_bp.route("/smart-lists", methods=["GET", "PUT", "DELETE"])
+def shared_smart_lists():
+    from application.smart_lists import smart_lists
+    try:
+        action = {"GET": "read", "HEAD": "read", "PUT": "save", "DELETE": "delete"}[request.method]
+        return success_response(smart_lists(action, request.get_json(silent=True)))
+    except (ValueError, TypeError) as exc:
+        return error_response(400, str(exc))
+    except Exception:
+        error_logger.exception("智能清单操作失败")
+        return error_response(500, "智能清单操作失败")
+
+
 def success_response(data=None, msg="成功"):
     return jsonify({
         "code": 200,

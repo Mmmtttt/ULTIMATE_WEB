@@ -141,6 +141,10 @@ class HistoryPositionAppService:
                 min_score=min_score,
                 unread_only=bool(filters.get("unread_only", False)),
             )
+            if filters.get("rules"):
+                from application.media_rules import MediaRules
+                predicates = {src: MediaRules(filters["rules"], "comic", src) for src in ("local", "preview")}
+                filtered = [row for row in filtered if predicates[row["source"]].matches(row)]
             if order == "random":
                 seed = str(payload.get("seed") or "")
                 filtered.sort(key=lambda item: hashlib.sha256(

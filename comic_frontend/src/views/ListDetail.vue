@@ -191,6 +191,9 @@
         >
           清单: {{ list.name }}
         </van-tag>
+        <van-tag v-if="Object.keys(rules).length" type="primary" round closeable @close="rules = {}; saveFilterState()">
+          高级条件 · {{ Object.keys(rules).length }}
+        </van-tag>
         <van-tag
           v-if="activeContentType === 'comic' && unreadOnly"
           type="danger"
@@ -352,6 +355,7 @@
         </van-nav-bar>
 
         <AdvancedFilter
+          v-model:rules="draftRules"
           v-model:include-tags="tempIncludeTags"
           v-model:exclude-tags="tempExcludeTags"
           v-model:selected-authors="tempSelectedAuthors"
@@ -377,6 +381,7 @@
 </template>
 
 <script setup>
+import { useRuleMatches } from '@/components/filter/useRuleMatches'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useListStore, useTagStore, useImportTaskStore, useRuntimeStore } from '@/stores'
@@ -409,6 +414,7 @@ const loading = ref(false)
 const listInfo = ref(null)
 const listId = computed(() => route.params.id)
 const activeContentType = computed(() => listInfo.value?.content_type || 'comic')
+const { rules, draftRules, matchesRules } = useRuleMatches(activeContentType)
 
 const showSortPanel = ref(false)
 const showFilterPanel = ref(false)
@@ -446,6 +452,7 @@ function saveFilterState() {
     excludeTags: excludeTags.value,
     selectedAuthors: selectedAuthors.value,
     selectedListIds: selectedListIds.value,
+    rules: rules.value,
     unreadOnly: unreadOnly.value
   }
   if (currentPage.value > 1) {
@@ -457,6 +464,7 @@ function saveFilterState() {
     || payload.excludeTags.length > 0
     || payload.selectedAuthors.length > 0
     || payload.selectedListIds.length > 0
+    || Object.keys(payload.rules).length
     || payload.unreadOnly
     || Number(payload.currentPage) > 1
 
@@ -479,6 +487,7 @@ function restoreFilterState() {
   selectedAuthors.value = parsed.selectedAuthors || []
   selectedListIds.value = parsed.selectedListIds || []
   unreadOnly.value = Boolean(parsed.unreadOnly)
+  rules.value = parsed.rules || {}
   if (Number(parsed.currentPage) >= 1) {
     currentPage.value = Math.max(1, Math.floor(Number(parsed.currentPage)))
   }
@@ -557,7 +566,7 @@ const selectedLists = computed(() => {
 })
 
 const hasActiveFilter = computed(() => {
-  return currentSortType.value || 
+  return Object.keys(rules.value).length || currentSortType.value ||
          (minScore.value !== null && minScore.value > 0) || 
          includeTags.value.length > 0 || 
          excludeTags.value.length > 0 ||
@@ -583,7 +592,7 @@ function belongsToSelectedLists(item) {
 }
 
 const filteredComics = computed(() => {
-  let result = [...comics.value]
+  let result = comics.value.filter(matchesRules)
   
   if (minScore.value !== null && minScore.value > 0) {
     result = result.filter(c => {
@@ -638,7 +647,7 @@ const filteredComics = computed(() => {
 })
 
 const filteredVideos = computed(() => {
-  let result = [...videos.value]
+  let result = videos.value.filter(matchesRules)
   
   if (minScore.value !== null && minScore.value > 0) {
     result = result.filter(v => {
@@ -834,6 +843,8 @@ function clearScoreFilter() {
 }
 
 function clearAllFilters() {
+  rules.value = {}
+  draftRules.value = {}
   currentSortType.value = ''
   minScore.value = null
   tempMinScore.value = 0
@@ -971,6 +982,7 @@ function getDownloadableComics(items) {
 }
 
 function applyFilterAndClose() {
+  rules.value = { ...draftRules.value }
   minScore.value = tempMinScore.value > 0 ? tempMinScore.value : null
   includeTags.value = [...tempIncludeTags.value]
   excludeTags.value = [...tempExcludeTags.value]
@@ -1209,6 +1221,7 @@ watch(showFilterPanel, (val) => {
     tempSelectedAuthors.value = [...selectedAuthors.value]
     tempSelectedListIds.value = [...selectedListIds.value]
     tempUnreadOnly.value = unreadOnly.value
+    draftRules.value = { ...rules.value }
   }
 })
 

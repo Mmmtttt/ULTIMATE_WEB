@@ -283,6 +283,7 @@ class CatalogIndex:
         authors: Iterable[Any] | None = None,
         list_ids: Iterable[Any] | None = None,
         unread_only: bool = False,
+        rules=None,
         page: int = 1,
         page_size: int = 24,
         include_available_authors: bool = False,
@@ -301,6 +302,7 @@ class CatalogIndex:
             authors=authors,
             list_ids=list_ids,
             unread_only=unread_only,
+            rules=rules,
             page=page,
             page_size=page_size,
             include_available_authors=include_available_authors,
@@ -322,6 +324,8 @@ class CatalogIndex:
         authors: Iterable[Any] | None = None,
         list_ids: Iterable[Any] | None = None,
         unread_only: bool = False,
+        rules=None,
+        ids_only=False,
     ) -> CatalogQueryResult | None:
         """Return every matching row while still doing filtering/sorting in SQLite."""
         return self._query_items(
@@ -338,6 +342,8 @@ class CatalogIndex:
             authors=authors,
             list_ids=list_ids,
             unread_only=unread_only,
+            rules=rules,
+            ids_only=ids_only,
             page=None,
             page_size=None,
             include_available_authors=False,
@@ -359,9 +365,11 @@ class CatalogIndex:
         authors: Iterable[Any] | None,
         list_ids: Iterable[Any] | None,
         unread_only: bool,
+        rules,
         page: int | None,
         page_size: int | None,
         include_available_authors: bool,
+        ids_only=False,
     ) -> CatalogQueryResult | None:
         if not self.enabled() or not self.can_query(sort_type):
             return None
@@ -390,6 +398,15 @@ class CatalogIndex:
                 unread_only=unread_only,
                 search_available=search_available,
             )
+            if rules:
+                from application.media_rules import MediaRules
+                where += " AND " + MediaRules(rules, media_type, source).sql(conn, params)
+            if ids_only:
+                rows = conn.execute(f"SELECT i.item_id FROM catalog_item i WHERE {where}", params)
+                items = [{"id": row["item_id"]} for row in rows]
+                return CatalogQueryResult(items=items, total=len(items), page=1, page_size=len(items),
+                                          total_pages=1, available_authors=[], rebuilt=rebuilt,
+                                          elapsed_ms=(time.perf_counter() - started) * 1000, search_index=search_index)
             total = int(conn.execute(f"SELECT COUNT(*) FROM catalog_item i WHERE {where}", params).fetchone()[0])
             if paginated:
                 total_pages = max(1, math.ceil(total / normalized_page_size))

@@ -134,6 +134,9 @@ import { useModeStore, useRandomFeedStore } from '@/stores'
 import { addDocumentListener, addWindowListener, removeDocumentListener, removeWindowListener } from '@/runtime/browser'
 import { toBackendUrl } from '@/utils/url'
 
+import { loadSmartLists } from '@/utils/smartLists'
+import { mediaFilterQuery } from '@/components/filter/mediaFilters'
+
 const router = useRouter()
 const modeStore = useModeStore()
 const randomFeedStore = useRandomFeedStore()
@@ -523,7 +526,11 @@ async function switchWall(show) {
   panel.value = ''
   wallVisited.value = true
   wall.value = show
-  if (!show) await handleResize()
+  if (!show) {
+    controlsVisible.value = true
+    suppressScrollSync.value = true
+    await handleResize()
+  }
 }
 
 function hideWork(item) {
@@ -798,14 +805,38 @@ watch(
   }
 )
 
+let applyingSmartFeed = false
+async function applySmartFeed() {
+  const id = router.currentRoute.value.query.smartListId
+  if (applyingSmartFeed) return true
+  if (!id || router.currentRoute.value.path !== '/random-feed') return false
+  applyingSmartFeed = true
+  wall.value = false
+  await router.replace({ query: { ...router.currentRoute.value.query, smartListId: undefined } })
+  try {
+    const item = (await loadSmartLists()).find(entry => entry.id === id && entry.contentType === modeKey.value)
+    if (!item) throw new Error('智能清单已变更')
+    await handleRefresh({
+      ...mediaFilterQuery(item.state),
+      keyword: item.state.searchKeyword,
+      source: item.source === 'preview' ? 'preview' : 'local',
+      smartName: item.name
+    })
+  } catch (error) {
+    showFailToast(error.message)
+  } finally { applyingSmartFeed = false }
+  return true
+}
+
 onMounted(async () => {
   addWindowListener('resize', handleResize)
   addDocumentListener('mousemove', onMouseMove)
   addDocumentListener('mouseup', stopMouseDrag)
   restoringViewState.value = true
-  await ensureRandomData()
+  const smart = await applySmartFeed()
+  if (!smart) await ensureRandomData()
   await nextTick()
-  if (hasStoredViewStateForMode(modeKey.value)) {
+  if (!smart && hasStoredViewStateForMode(modeKey.value)) {
     await applyStoredViewState()
   }
   restoringViewState.value = false
@@ -832,6 +863,7 @@ onUnmounted(() => {
 
 onActivated(async () => {
   navigatingAway.value = false
+  if (await applySmartFeed()) return
   await nextTick()
   if (hasStoredViewStateForMode(modeKey.value)) {
     await applyStoredViewState()
