@@ -23,6 +23,30 @@ if not existing_utils_file.startswith(str(utils_root)):
     spec.loader.exec_module(module)
 
 
+def test_get_comic_dir_resolves_directory_soft_ref_source(tmp_path, monkeypatch):
+    file_parser_module = importlib.import_module("utils.file_parser")
+    parser = file_parser_module.FileParser()
+
+    source_dir = tmp_path / "external" / "the-book"
+    source_dir.mkdir(parents=True)
+    (source_dir / "001.jpg").write_bytes(b"not-a-real-image")
+    (source_dir / "002.jpg").write_bytes(b"not-a-real-image")
+
+    record = {
+        "id": "LOCALSOFT001",
+        "storage_mode": "soft_ref",
+        "import_source": str(source_dir),
+        "soft_ref_locator": str(source_dir),
+    }
+    monkeypatch.setattr(parser, "_find_comic_record", lambda _comic_id: record)
+
+    assert parser._get_comic_dir("LOCALSOFT001") == str(source_dir)
+    assert [Path(item).name for item in parser.parse_comic_images("LOCALSOFT001")] == [
+        "001.jpg",
+        "002.jpg",
+    ]
+
+
 def test_parse_comic_images_reuses_short_lived_cache(tmp_path, monkeypatch):
     file_parser_module = importlib.import_module("utils.file_parser")
     parser = file_parser_module.FileParser()

@@ -61,6 +61,21 @@ class FileParser:
             if stored_abs and os.path.isdir(stored_abs):
                 return stored_abs
 
+        # 软连接导入的图片仍留在用户目录或压缩包里，不在 data/comic 下。
+        # 目录型软连接直接返回源目录；归档型定位串（softref://）交给
+        # SoftRefComicReader 处理，这里不能把压缩包当成图片目录。
+        storage_mode = str((comic_record or {}).get("storage_mode", "") or "").strip().lower()
+        if storage_mode == "soft_ref":
+            locator = str(
+                (comic_record or {}).get("soft_ref_locator")
+                or (comic_record or {}).get("import_source")
+                or ""
+            ).strip()
+            if locator and not locator.startswith("softref://"):
+                candidate = os.path.abspath(os.path.expandvars(os.path.expanduser(locator)))
+                if os.path.isdir(candidate):
+                    return candidate
+
         host_resolved_dir = infer_existing_host_comic_dir(
             comic_id,
             comic_record,
