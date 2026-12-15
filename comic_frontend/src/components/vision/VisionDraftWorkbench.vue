@@ -82,7 +82,12 @@
           >
             <div class="vision-review-head">
               <van-checkbox v-model="item.selected" shape="square" />
-              <div class="vision-review-cover">
+              <button
+                type="button"
+                class="vision-review-cover"
+                :aria-label="`查看 ${item.title} 封面大图`"
+                @click="previewDraftCover(item)"
+              >
                 <img
                   v-if="draftCoverUrl(item) && !item.coverFailed"
                   :src="draftCoverUrl(item)"
@@ -93,12 +98,28 @@
                 <div v-else class="vision-cover-fallback">
                   <van-icon name="photo-o" size="20" />
                 </div>
-              </div>
+                <span
+                  v-if="draftCoverUrl(item) && !item.coverFailed"
+                  class="vision-cover-zoom"
+                >
+                  <van-icon name="eye-o" size="12" />
+                </span>
+              </button>
               <div class="vision-review-title">
                 <strong>{{ item.title }}</strong>
                 <span>{{ item.comic_id }} · {{ item.model || '未记录模型' }} · {{ item.sampled_count }} 页</span>
               </div>
               <div class="vision-review-actions">
+                <van-button
+                  size="mini"
+                  plain
+                  round
+                  icon="eye-o"
+                  :disabled="item.comic_exists === false"
+                  @click="openComic(item)"
+                >
+                  看原漫画
+                </van-button>
                 <van-button
                   size="mini"
                   type="primary"
@@ -216,7 +237,8 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showFailToast, showImagePreview, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
 import { semanticApi } from '@/api/semantic'
 import { getCoverUrl } from '@/utils'
 
@@ -227,6 +249,7 @@ const props = defineProps({
   },
 })
 const emit = defineEmits(['changed'])
+const router = useRouter()
 
 const PAGE_SIZE = 20
 const pageSize = PAGE_SIZE
@@ -278,6 +301,7 @@ function normalizeDraft(raw) {
     sampled_count: Number(raw?.sampled_count || 0),
     cover_path: String(raw?.cover_path || ''),
     coverFailed: false,
+    comic_exists: raw?.comic_exists !== false,
     vibe: String(source.vibe || ''),
     catalog: String(source.catalog || ''),
     aiTags,
@@ -288,6 +312,32 @@ function normalizeDraft(raw) {
 
 function draftCoverUrl(item) {
   return getCoverUrl(item?.cover_path || '')
+}
+
+function previewDraftCover(item) {
+  const url = draftCoverUrl(item)
+  if (!url || item?.coverFailed) {
+    showFailToast('这本漫画没有可预览的封面')
+    return
+  }
+  showImagePreview({
+    images: [url],
+    startPosition: 0,
+    closeable: true,
+    showIndex: false,
+    doubleScale: true,
+    maxZoom: 4,
+    teleport: 'body',
+  })
+}
+
+function openComic(item) {
+  if (!item?.comic_id) return
+  if (item.comic_exists === false) {
+    showFailToast('原漫画已不存在')
+    return
+  }
+  router.push({ name: 'ComicDetail', params: { id: item.comic_id } })
 }
 
 async function loadDrafts() {
@@ -585,16 +635,45 @@ onMounted(loadDrafts)
 }
 
 .vision-review-cover {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 64px;
   height: 88px;
+  padding: 0;
   overflow: hidden;
   border: 1px solid var(--border-soft, rgba(0, 0, 0, 0.08));
   border-radius: 10px;
   background: var(--surface-card, #fff);
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.vision-review-cover:hover {
+  transform: translateY(-1px);
+  border-color: var(--brand-500, #8a6f52);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.10);
+}
+
+.vision-review-cover:active {
+  transform: scale(0.98);
+}
+
+.vision-cover-zoom {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  border-radius: 6px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  pointer-events: none;
 }
 
 .vision-review-cover img {
@@ -643,6 +722,7 @@ onMounted(loadDrafts)
 .vision-review-actions {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

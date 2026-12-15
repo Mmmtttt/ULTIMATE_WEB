@@ -366,7 +366,12 @@
                 shape="square"
                 class="vision-failure-check"
               />
-              <div class="vision-failure-cover">
+              <button
+                type="button"
+                class="vision-failure-cover"
+                :aria-label="`查看 ${failure.title || failure.comic_id} 封面大图`"
+                @click="previewFailureCover(failure)"
+              >
                 <img
                   v-if="failureCoverUrl(failure) && !failure.coverFailed"
                   :src="failureCoverUrl(failure)"
@@ -377,7 +382,13 @@
                 <div v-else class="vision-failure-cover-fallback">
                   <van-icon name="photo-o" size="18" />
                 </div>
-              </div>
+                <span
+                  v-if="failureCoverUrl(failure) && !failure.coverFailed"
+                  class="vision-failure-cover-zoom"
+                >
+                  <van-icon name="eye-o" size="11" />
+                </span>
+              </button>
               <div class="vision-failure-main">
                 <div class="vision-failure-head">
                   <div class="vision-failure-title">
@@ -405,6 +416,16 @@
                   <pre>{{ failure.raw_output }}</pre>
                 </details>
                 <div class="vision-failure-actions">
+                  <van-button
+                    size="mini"
+                    plain
+                    round
+                    icon="eye-o"
+                    :disabled="failure.comic_exists === false"
+                    @click="openFailureComic(failure)"
+                  >
+                    看原漫画
+                  </van-button>
                   <van-button
                     size="mini"
                     type="primary"
@@ -485,7 +506,8 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showFailToast, showImagePreview, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
 
 import { configApi } from '@/api/config'
 import { semanticApi } from '@/api/semantic'
@@ -494,6 +516,7 @@ import { useRuntimeStore } from '@/stores'
 import { getCoverUrl } from '@/utils'
 
 const runtimeStore = useRuntimeStore()
+const router = useRouter()
 
 const semanticSupported = computed(() => !runtimeStore.isMobileCore)
 
@@ -757,6 +780,32 @@ async function refreshVisionModels() {
 
 function failureCoverUrl(failure) {
   return getCoverUrl(failure?.cover_path || '')
+}
+
+function previewFailureCover(failure) {
+  const url = failureCoverUrl(failure)
+  if (!url || failure?.coverFailed) {
+    showFailToast('这本漫画没有可预览的封面')
+    return
+  }
+  showImagePreview({
+    images: [url],
+    startPosition: 0,
+    closeable: true,
+    showIndex: false,
+    doubleScale: true,
+    maxZoom: 4,
+    teleport: 'body',
+  })
+}
+
+function openFailureComic(failure) {
+  if (!failure?.comic_id) return
+  if (failure.comic_exists === false) {
+    showFailToast('原漫画已不存在')
+    return
+  }
+  router.push({ name: 'ComicDetail', params: { id: failure.comic_id } })
 }
 
 function formatFailureTime(value) {
@@ -1906,16 +1955,45 @@ details[open] .disclosure-chevron {
 }
 
 .vision-failure-cover {
+  position: relative;
   display: flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: 58px;
   height: 80px;
+  padding: 0;
   overflow: hidden;
   border: 1px solid rgba(180, 84, 63, 0.18);
   border-radius: 9px;
   background: var(--surface-card, #fff);
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.vision-failure-cover:hover {
+  transform: translateY(-1px);
+  border-color: rgba(180, 84, 63, 0.42);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.10);
+}
+
+.vision-failure-cover:active {
+  transform: scale(0.98);
+}
+
+.vision-failure-cover-zoom {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  pointer-events: none;
 }
 
 .vision-failure-cover img {
@@ -2039,6 +2117,7 @@ details[open] .disclosure-chevron {
 
 .vision-failure-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
 }
