@@ -25,6 +25,22 @@ export const semanticApi = {
     return request.get('/v1/semantic-search/vision/providers')
   },
 
+  listVisionProfiles() {
+    return request.get('/v1/semantic-search/vision/profiles')
+  },
+
+  saveVisionProfile(payload = {}) {
+    return request.post('/v1/semantic-search/vision/profiles', payload)
+  },
+
+  activateVisionProfile(profileId) {
+    return request.post(`/v1/semantic-search/vision/profiles/${profileId}/activate`)
+  },
+
+  deleteVisionProfile(profileId) {
+    return request.delete(`/v1/semantic-search/vision/profiles/${profileId}`)
+  },
+
   // 用已保存（或刚填的）Key 拉取服务商模型列表
   fetchVisionModels(payload = {}) {
     return request.post('/v1/semantic-search/vision/models', payload)
@@ -61,6 +77,14 @@ export const semanticApi = {
 
   clearVisionFailure(comicId) {
     return request.delete(`/v1/semantic-search/vision/failures/${comicId}`)
+  },
+
+  clearVisionFailuresBatch(comicIds = []) {
+    return request.post(
+      '/v1/semantic-search/vision/failures/clear-selected',
+      { comic_ids: comicIds },
+      { timeout: 60000 },
+    )
   },
 
   createDraft(comicId) {

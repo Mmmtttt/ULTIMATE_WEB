@@ -1,22 +1,10 @@
 <template>
-  <van-popup
-    :show="show"
-    position="right"
-    round
-    teleport="body"
-    :close-on-click-overlay="false"
-    class="vision-workbench-popup"
-    :style="{ width: 'min(1120px, 100vw)', height: '100%' }"
-    @update:show="emit('update:show', $event)"
-  >
-    <div class="vision-workbench">
+  <div class="vision-workbench">
       <header class="vision-workbench-head">
         <div class="vision-workbench-title">
-          <span class="vision-workbench-kicker">VISION REVIEW</span>
-          <h2>识图识别结果</h2>
-          <p>共 {{ totalCount }} 本待确认 · 每页 {{ pageSize }} 本</p>
+          <h2>待确认识别结果</h2>
+          <p>共 {{ totalCount }} 本 · 每页 {{ pageSize }} 本</p>
         </div>
-        <van-button size="small" plain round @click="close">关闭</van-button>
       </header>
 
       <div class="vision-workbench-toolbar">
@@ -94,6 +82,18 @@
           >
             <div class="vision-review-head">
               <van-checkbox v-model="item.selected" shape="square" />
+              <div class="vision-review-cover">
+                <img
+                  v-if="draftCoverUrl(item) && !item.coverFailed"
+                  :src="draftCoverUrl(item)"
+                  :alt="item.title"
+                  loading="lazy"
+                  @error="item.coverFailed = true"
+                />
+                <div v-else class="vision-cover-fallback">
+                  <van-icon name="photo-o" size="20" />
+                </div>
+              </div>
               <div class="vision-review-title">
                 <strong>{{ item.title }}</strong>
                 <span>{{ item.comic_id }} · {{ item.model || '未记录模型' }} · {{ item.sampled_count }} 页</span>
@@ -212,21 +212,21 @@
         </template>
       </div>
     </div>
-  </van-popup>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { semanticApi } from '@/api/semantic'
+import { getCoverUrl } from '@/utils'
 
 const props = defineProps({
-  show: {
-    type: Boolean,
-    default: false,
+  refreshKey: {
+    type: [String, Number],
+    default: 0,
   },
 })
-const emit = defineEmits(['update:show', 'changed'])
+const emit = defineEmits(['changed'])
 
 const PAGE_SIZE = 20
 const pageSize = PAGE_SIZE
@@ -276,6 +276,8 @@ function normalizeDraft(raw) {
     title: String(raw?.current_title || raw?.title || raw?.comic_id || ''),
     model: String(raw?.model || ''),
     sampled_count: Number(raw?.sampled_count || 0),
+    cover_path: String(raw?.cover_path || ''),
+    coverFailed: false,
     vibe: String(source.vibe || ''),
     catalog: String(source.catalog || ''),
     aiTags,
@@ -284,16 +286,24 @@ function normalizeDraft(raw) {
   }
 }
 
+function draftCoverUrl(item) {
+  return getCoverUrl(item?.cover_path || '')
+}
+
 async function loadDrafts() {
   loading.value = true
   try {
+    const previousPage = currentPage.value
     const res = await semanticApi.listDrafts()
     if (res?.code !== 200) {
       showFailToast(res?.msg || '读取识别结果失败')
       return
     }
     items.value = (res.data?.drafts || []).map(normalizeDraft)
-    currentPage.value = 1
+    currentPage.value = Math.min(
+      Math.max(1, previousPage),
+      Math.max(1, Math.ceil(items.value.length / pageSize)),
+    )
   } catch {
     showFailToast('读取识别结果失败')
   } finally {
@@ -365,10 +375,6 @@ function removeItems(ids) {
   }
 }
 
-function close() {
-  emit('update:show', false)
-}
-
 async function confirmAction(message, title) {
   try {
     await showConfirmDialog({
@@ -395,7 +401,6 @@ async function applyItem(item) {
     removeItems(new Set([item.comic_id]))
     emit('changed')
     showSuccessToast('已写回漫画元数据')
-    if (!items.value.length) close()
   } catch {
     showFailToast('写回失败')
   } finally {
@@ -417,7 +422,6 @@ async function clearItem(item) {
     removeItems(new Set([item.comic_id]))
     emit('changed')
     showSuccessToast('已清除识别结果')
-    if (!items.value.length) close()
   } catch {
     showFailToast('清除失败')
   } finally {
@@ -450,7 +454,6 @@ async function applySelected() {
     } else {
       showSuccessToast(res.msg || `已写回 ${result.applied || 0} 本`)
     }
-    if (!items.value.length) close()
   } catch {
     showFailToast('批量写回失败')
   } finally {
@@ -477,7 +480,6 @@ async function clearSelected() {
     removeItems(new Set(result.removed_ids || []))
     emit('changed')
     showSuccessToast(res.msg || `已清除 ${result.removed || 0} 个草稿`)
-    if (!items.value.length) close()
   } catch {
     showFailToast('批量清除失败')
   } finally {
@@ -486,29 +488,26 @@ async function clearSelected() {
 }
 
 watch(
-  () => props.show,
-  visible => {
-    if (visible) {
-      loadDrafts()
-    }
+  () => props.refreshKey,
+  () => {
+    loadDrafts()
   },
 )
 
 watch(totalPages, value => {
   if (currentPage.value > value) currentPage.value = value
 })
+
+onMounted(loadDrafts)
 </script>
 
 <style scoped>
-.vision-workbench-popup {
-  max-width: 100vw;
-}
-
 .vision-workbench {
   display: flex;
   flex-direction: column;
-  height: 100%;
-  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-soft, rgba(0, 0, 0, 0.08));
+  border-radius: 20px;
   background:
     radial-gradient(circle at top right, rgba(138, 111, 82, 0.12), transparent 34%),
     var(--surface-card, var(--surface, #fff));
@@ -524,16 +523,9 @@ watch(totalPages, value => {
   border-bottom: 1px solid var(--border-soft, rgba(0, 0, 0, 0.08));
 }
 
-.vision-workbench-kicker {
-  color: var(--text-tertiary);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-}
-
 .vision-workbench-title h2 {
-  margin: 4px 0 4px;
-  font-size: 21px;
+  margin: 3px 0 3px;
+  font-size: 16px;
   font-weight: 600;
 }
 
@@ -567,11 +559,7 @@ watch(totalPages, value => {
 }
 
 .vision-workbench-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px 20px 28px;
-  overscroll-behavior: contain;
+  padding: 16px 20px 22px;
 }
 
 .vision-workbench-empty {
@@ -594,6 +582,36 @@ watch(totalPages, value => {
   align-items: flex-start;
   gap: 10px;
   margin-bottom: 12px;
+}
+
+.vision-review-cover {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 88px;
+  overflow: hidden;
+  border: 1px solid var(--border-soft, rgba(0, 0, 0, 0.08));
+  border-radius: 10px;
+  background: var(--surface-card, #fff);
+}
+
+.vision-review-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vision-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-tertiary);
+  background: var(--surface-muted, rgba(0, 0, 0, 0.03));
 }
 
 .vision-review-title {

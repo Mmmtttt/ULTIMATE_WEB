@@ -28,7 +28,7 @@ from core.constants import (
     set_app_config_dir,
 )
 from core.runtime_profile import is_mobile_core_profile, is_third_party_enabled, runtime_capabilities
-from domain.config.entity import mask_api_key as _mask_api_key
+from domain.config.entity import masked_vision_config_payload
 from infrastructure.logger import app_logger, error_logger, configure_debug_mode
 from infrastructure.persistence.repositories import JsonDocumentRepository
 from infrastructure.recommendation_cache_manager import recommendation_cache_manager
@@ -54,15 +54,18 @@ _KNOWN_DATA_DIR_TOP_LEVELS = {
 
 
 def _mask_vision_config(config_data: dict) -> dict:
-    """把识图模型的 API Key 换成掩码，避免明文回传前端。"""
+    """把识图模型（含常用配置）的 API Key 换成掩码，避免明文回传前端。"""
     if not isinstance(config_data, dict):
         return config_data
-    vision = dict(config_data.get("vision_config") or {})
-    raw_key = str(vision.get("api_key") or "")
-    vision["api_key"] = _mask_api_key(raw_key)
-    vision["has_api_key"] = bool(raw_key)
-    vision["ready"] = bool(vision.get("base_url") and raw_key and vision.get("model"))
-    config_data["vision_config"] = vision
+    config_data["vision_config"] = masked_vision_config_payload(config_data.get("vision_config") or {})
+    profiles = []
+    for raw_profile in config_data.get("vision_profiles") or []:
+        if not isinstance(raw_profile, dict):
+            continue
+        profile = dict(raw_profile)
+        profile["config"] = masked_vision_config_payload(profile.get("config") or {})
+        profiles.append(profile)
+    config_data["vision_profiles"] = profiles
     return config_data
 
 
@@ -574,7 +577,7 @@ def reset_config():
             configure_debug_mode(False)
             recommendation_cache_manager.update_max_size(5120)
             app_logger.info("重置配置成功")
-            return success_response(result.data)
+            return success_response(_mask_vision_config(result.data))
         return error_response(500, result.message)
     except Exception as e:
         error_logger.error(f"重置配置失败: {e}")

@@ -475,7 +475,7 @@ async function handleVisionDraft() {
   try {
     const response = await semanticApi.createDraft(comicId)
     if (response?.code === 200) {
-      showSuccessToast('已开始识图补全，完成后到「设置 → 检索方式」确认写回')
+      showSuccessToast('已开始识图补全，完成后到「管理 → AI 功能」确认写回')
     } else {
       showFailToast(response?.msg || '启动识图补全失败')
     }

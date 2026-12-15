@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 
@@ -116,6 +116,39 @@ def _is_masked_key(value: str) -> bool:
     return "*" in str(value or "")
 
 
+def masked_vision_config_payload(config_data: dict) -> dict:
+    """把一份识图配置转成前端安全载荷（Key 掩码、标记是否已配置）。"""
+    config = VisionConfig.from_dict(config_data or {})
+    raw_key = config.api_key
+    payload = config.to_dict(mask_key=True)
+    payload["has_api_key"] = bool(raw_key)
+    payload["ready"] = bool(config.ready)
+    return payload
+
+
+def normalize_vision_profiles(raw) -> list:
+    """规整用户保存的识图常用配置列表，过滤无效项与重复 ID。"""
+    if not isinstance(raw, list):
+        return []
+    profiles = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        profile_id = str(item.get("id") or "").strip()
+        name = str(item.get("name") or "").strip()
+        config_data = item.get("config")
+        if not profile_id or not name or not isinstance(config_data, dict) or profile_id in seen:
+            continue
+        profiles.append({
+            "id": profile_id,
+            "name": name,
+            "config": VisionConfig.from_dict(config_data).to_dict(),
+        })
+        seen.add(profile_id)
+    return profiles
+
+
 @dataclass
 class CacheConfig:
     recommendation_cache_max_size_mb: int = 5120
@@ -164,12 +197,16 @@ class UserConfig:
     search_engine: str = SEARCH_ENGINE_CATALOG
     cache_config: CacheConfig = None
     vision_config: VisionConfig = None
+    vision_profiles: list = field(default_factory=list)
+    vision_profile_id: str = ""
     
     def __post_init__(self):
         if self.cache_config is None:
             self.cache_config = CacheConfig()
         if self.vision_config is None:
             self.vision_config = VisionConfig()
+        self.vision_profiles = normalize_vision_profiles(self.vision_profiles)
+        self.vision_profile_id = str(self.vision_profile_id or "").strip()
     
     VALID_PAGE_MODES = ["left_right", "up_down"]
     VALID_BACKGROUNDS = ["white", "dark", "sepia"]
@@ -196,6 +233,8 @@ class UserConfig:
             search_engine=_normalize_search_engine(data.get("search_engine")) or SEARCH_ENGINE_CATALOG,
             cache_config=cache_config,
             vision_config=VisionConfig.from_dict(data.get("vision_config") or {}),
+            vision_profiles=normalize_vision_profiles(data.get("vision_profiles") or []),
+            vision_profile_id=str(data.get("vision_profile_id") or "").strip(),
         )
     
     def to_dict(self) -> dict:
@@ -210,6 +249,8 @@ class UserConfig:
             "search_engine": self.search_engine,
             "cache_config": self.cache_config.to_dict() if self.cache_config else CacheConfig().to_dict(),
             "vision_config": self.vision_config.to_dict() if self.vision_config else VisionConfig().to_dict(),
+            "vision_profiles": list(self.vision_profiles or []),
+            "vision_profile_id": str(self.vision_profile_id or ""),
         }
     
     def update(self, **kwargs) -> bool:
@@ -277,6 +318,8 @@ class UserConfig:
         self.search_engine = SEARCH_ENGINE_CATALOG
         self.cache_config = CacheConfig()
         self.vision_config = VisionConfig()
+        self.vision_profiles = []
+        self.vision_profile_id = ""
 
 
 def _normalize_search_engine(value) -> str:

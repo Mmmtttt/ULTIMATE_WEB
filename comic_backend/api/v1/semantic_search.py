@@ -82,6 +82,51 @@ def semantic_search_query():
 
 
 # ---------- 识图补全（VLM → vibe / catalog / tags 草稿） ----------
+@semantic_search_bp.route("/vision/profiles", methods=["GET"])
+def list_vision_profiles():
+    try:
+        return success_response(get_vision_metadata_service().list_vision_profiles())
+    except Exception as exc:
+        error_logger.error(f"读取识图常用配置失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+@semantic_search_bp.route("/vision/profiles", methods=["POST"])
+def save_vision_profile():
+    try:
+        payload = get_vision_metadata_service().save_vision_profile(request.json or {})
+        return success_response(payload, "常用配置已保存")
+    except ValueError as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.error(f"保存识图常用配置失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+@semantic_search_bp.route("/vision/profiles/<profile_id>/activate", methods=["POST"])
+def activate_vision_profile(profile_id: str):
+    try:
+        payload = get_vision_metadata_service().activate_vision_profile(profile_id)
+        return success_response(payload, "已切换常用配置")
+    except ValueError as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.error(f"切换识图常用配置失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+@semantic_search_bp.route("/vision/profiles/<profile_id>", methods=["DELETE"])
+def delete_vision_profile(profile_id: str):
+    try:
+        payload = get_vision_metadata_service().delete_vision_profile(profile_id)
+        return success_response(payload, "已删除常用配置")
+    except ValueError as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.error(f"删除识图常用配置失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
 @semantic_search_bp.route("/vision/status", methods=["GET"])
 def vision_status():
     try:
@@ -146,13 +191,13 @@ def list_vision_drafts():
                 "draft": service.get_draft(comic_id, enrich=True),
                 "state": service.draft_state(comic_id),
                 "failure": next(
-                    (item for item in service.list_failures() if item.get("comic_id") == comic_id),
+                    (item for item in service.list_failures(enrich=True) if item.get("comic_id") == comic_id),
                     None,
                 ),
             })
         return success_response({
             "drafts": service.list_drafts(enrich=True),
-            "failures": service.list_failures(),
+            "failures": service.list_failures(enrich=True),
             "status": service.status(),
         })
     except Exception as exc:
@@ -163,7 +208,7 @@ def list_vision_drafts():
 @semantic_search_bp.route("/vision/failures", methods=["GET"])
 def list_vision_failures():
     try:
-        items = get_vision_metadata_service().list_failures()
+        items = get_vision_metadata_service().list_failures(enrich=True)
         return success_response({"items": items, "count": len(items)})
     except Exception as exc:
         error_logger.error(f"读取识图失败记录失败: {exc}")
@@ -182,11 +227,32 @@ def delete_vision_failure(comic_id: str):
         return error_response(500, "服务器内部错误")
 
 
+@semantic_search_bp.route("/vision/failures/clear-selected", methods=["POST"])
+def clear_vision_failures_batch():
+    """批量清除用户选中的失败记录。"""
+    try:
+        data = request.json or {}
+        comic_ids = data.get("comic_ids")
+        if not isinstance(comic_ids, list) or not comic_ids:
+            return error_response(400, "缺少要清除的漫画 ID")
+        payload = get_vision_metadata_service().delete_failures(comic_ids)
+        return success_response(payload, f"已清除 {payload.get('removed', 0)} 条失败记录")
+    except ValueError as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.error(f"批量清除识图失败记录失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
 @semantic_search_bp.route("/vision/missing", methods=["GET"])
 def list_vision_missing():
     try:
         only_missing = str(request.args.get("only_missing", "1")).strip().lower() not in {"0", "false", "no"}
-        items = get_vision_metadata_service().list_missing_comics(only_missing=only_missing)
+        include_pending = _parse_bool(request.args.get("include_pending"), default=False)
+        items = get_vision_metadata_service().list_missing_comics(
+            only_missing=only_missing,
+            include_pending=include_pending,
+        )
         return success_response({"items": items, "count": len(items)})
     except Exception as exc:
         error_logger.error(f"读取缺失元数据的漫画列表失败: {exc}")
@@ -201,6 +267,7 @@ def start_vision_batch():
             only_missing=bool(data.get("only_missing", True)),
             limit=int(data.get("limit") or 0),
             comic_ids=data.get("comic_ids") or None,
+            include_pending=_parse_bool(data.get("include_pending"), default=False),
         )
         message = "已开始批量识图补全" if payload.get("running") else (payload.get("error") or "没有需要补全的漫画")
         return success_response(payload, message)

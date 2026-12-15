@@ -53,10 +53,23 @@ def test_parse_draft_text_tolerates_code_fence_and_chatter():
 
 
 def test_parse_draft_text_rejects_non_json():
-    from application.vision_metadata_service import parse_draft_text
+    from application.vision_metadata_service import VisionDraftParseError, parse_draft_text
 
-    with pytest.raises(ValueError):
+    with pytest.raises(VisionDraftParseError) as exc_info:
         parse_draft_text("我无法识别这些图片")
+    assert exc_info.value.error_type == "no_json"
+    assert exc_info.value.raw_output == "我无法识别这些图片"
+
+
+def test_parse_draft_text_keeps_raw_output_for_invalid_json():
+    from application.vision_metadata_service import VisionDraftParseError, parse_draft_text
+
+    raw = '模型返回：{"vibe": "半截", "catalog": "没写完",}'
+    with pytest.raises(VisionDraftParseError) as exc_info:
+        parse_draft_text(raw)
+    assert exc_info.value.error_type == "invalid_json"
+    assert exc_info.value.raw_output == raw
+    assert "第 1 行" in str(exc_info.value)
 
 
 class _FakeConfigRepo:
@@ -68,6 +81,10 @@ class _FakeConfigRepo:
 
     def get(self):
         return self._config
+
+    def save(self, config):
+        self._config = config
+        return True
 
 
 class _FakeComicRepo:
@@ -167,6 +184,7 @@ def test_list_drafts_includes_current_comic_tags_for_review(draft_service):
     existing.kind = "人物"
     service._tag_repo.save(existing)
     comic.tag_ids = [existing.id]
+    comic.cover_path = "/static/cover/c1.jpg"
     service._write_drafts({
         "c1": {
             "comic_id": "c1",
@@ -183,6 +201,7 @@ def test_list_drafts_includes_current_comic_tags_for_review(draft_service):
     assert item["existing_tags"] == [{"id": existing.id, "name": "女仆", "kind": "人物"}]
     assert item["comic_exists"] is True
     assert item["current_title"] == "原始书名"
+    assert item["cover_path"] == "/static/cover/c1.jpg"
     assert len(item["draft"]["tags"]) == 2
 
 
@@ -266,6 +285,45 @@ def test_apply_drafts_batch_and_delete_drafts(draft_service):
     assert service.get_draft("c2") is None
 
 
+def test_vision_result_storage_keeps_large_sets_without_truncation(draft_service):
+    service = draft_service
+    service._write_drafts({
+        f"c{i}": {
+            "comic_id": f"c{i}",
+            "status": "ready",
+            "draft": {"vibe": f"v{i}", "catalog": f"cat{i}", "tags": []},
+        }
+        for i in range(150)
+    })
+    assert len(service.list_drafts()) == 150
+
+    service._write_failures({
+        f"f{i}": {
+            "comic_id": f"f{i}",
+            "title": f"失败 {i}",
+            "error": "模型返回里没有 JSON 对象",
+            "at": f"2026-01-01T00:{i % 60:02d}:00",
+        }
+        for i in range(150)
+    })
+    assert len(service.list_failures()) == 150
+
+
+def test_delete_failures_batch_removes_only_selected(draft_service):
+    service = draft_service
+    service._write_failures({
+        "f1": {"comic_id": "f1", "title": "失败一", "error": "错误一", "at": "2026-01-01T00:00:01"},
+        "f2": {"comic_id": "f2", "title": "失败二", "error": "错误二", "at": "2026-01-01T00:00:02"},
+    })
+
+    cleared = service.delete_failures(["f1", "not-found"])
+    assert cleared["removed"] == 1
+    assert cleared["removed_ids"] == ["f1"]
+    assert cleared["missing_ids"] == ["not-found"]
+    remaining = {item["comic_id"] for item in service.list_failures()}
+    assert remaining == {"f2"}
+
+
 def test_vision_batch_routes_forward_selected_items_and_ids(monkeypatch):
     from flask import Flask
 
@@ -281,6 +339,26 @@ def test_vision_batch_routes_forward_selected_items_and_ids(monkeypatch):
         def delete_drafts(self, comic_ids):
             captured["comic_ids"] = comic_ids
             return {"removed": 1, "removed_ids": ["c1"], "missing_ids": []}
+
+        def delete_failures(self, comic_ids):
+            captured["failure_comic_ids"] = comic_ids
+            return {"removed": 1, "removed_ids": ["f1"], "missing_ids": []}
+
+        def save_vision_profile(self, payload):
+            captured["profile_payload"] = payload
+            return {
+                "profiles": [{"id": "p1", "name": payload.get("name", ""), "config": {}}],
+                "active_profile_id": "p1",
+                "vision_config": {},
+            }
+
+        def activate_vision_profile(self, profile_id):
+            captured["activate_profile_id"] = profile_id
+            return {"profiles": [], "active_profile_id": profile_id, "vision_config": {}}
+
+        def delete_vision_profile(self, profile_id):
+            captured["delete_profile_id"] = profile_id
+            return {"profiles": [], "active_profile_id": "", "vision_config": {}}
 
     class _FakeSemanticService:
         def start_rebuild(self, build_embeddings=True):
@@ -328,6 +406,38 @@ def test_vision_batch_routes_forward_selected_items_and_ids(monkeypatch):
     assert clear_payload["code"] == 200
     assert captured["comic_ids"] == ["c1"]
 
+    clear_failures_response = client.post(
+        "/api/v1/semantic-search/vision/failures/clear-selected",
+        json={"comic_ids": ["f1"]},
+    )
+    assert clear_failures_response.status_code == 200
+    clear_failures_payload = clear_failures_response.get_json()
+    assert clear_failures_payload["code"] == 200
+    assert captured["failure_comic_ids"] == ["f1"]
+
+    profile_payload = {"name": "主力", "config": {"model": "m"}}
+    save_profile_response = client.post(
+        "/api/v1/semantic-search/vision/profiles",
+        json=profile_payload,
+    )
+    assert save_profile_response.status_code == 200
+    assert save_profile_response.get_json()["code"] == 200
+    assert captured["profile_payload"] == profile_payload
+
+    activate_profile_response = client.post(
+        "/api/v1/semantic-search/vision/profiles/p1/activate",
+    )
+    assert activate_profile_response.status_code == 200
+    assert activate_profile_response.get_json()["code"] == 200
+    assert captured["activate_profile_id"] == "p1"
+
+    delete_profile_response = client.delete(
+        "/api/v1/semantic-search/vision/profiles/p1",
+    )
+    assert delete_profile_response.status_code == 200
+    assert delete_profile_response.get_json()["code"] == 200
+    assert captured["delete_profile_id"] == "p1"
+
 
 def test_vision_status_reports_configuration(draft_service):
     status = draft_service.status()
@@ -344,13 +454,31 @@ def test_config_api_masks_api_key():
             "base_url": "https://api.example.com/v1",
             "api_key": "sk-1234567890abcdef",
             "model": "qwen-vl-max",
-        }
+        },
+        "vision_profiles": [
+            {
+                "id": "p1",
+                "name": "主力",
+                "config": {
+                    "base_url": "https://api.example.com/v1",
+                    "api_key": "sk-profile-secret",
+                    "model": "qwen-vl-max",
+                },
+            }
+        ],
     })
     vision = payload["vision_config"]
     assert vision["api_key"] != "sk-1234567890abcdef"
     assert "*" in vision["api_key"]
     assert vision["has_api_key"] is True
     assert vision["ready"] is True
+
+    profile = payload["vision_profiles"][0]
+    assert profile["id"] == "p1"
+    assert profile["config"]["api_key"] != "sk-profile-secret"
+    assert "*" in profile["config"]["api_key"]
+    assert profile["config"]["has_api_key"] is True
+    assert profile["config"]["ready"] is True
 
 
 def test_vision_config_validation():
@@ -367,6 +495,85 @@ def test_vision_config_validation():
     # 前端回传掩码 → 保留原 key
     config.update(api_key="sk-1******cdef")
     assert config.api_key == "sk-key"
+
+
+def test_vision_profile_crud_preserves_keys_and_current_config(draft_service):
+    from domain.config.entity import VisionConfig
+
+    service = draft_service
+    service._config_repo._config.vision_config = VisionConfig(
+        base_url="https://a.example/v1",
+        api_key="sk-a",
+        model="model-a",
+        max_gap=5,
+        context_enabled=False,
+    )
+
+    saved_a = service.save_vision_profile({
+        "name": "主力 A",
+        "config": {
+            "base_url": "https://a.example/v1",
+            "api_key": "sk-a",
+            "model": "model-a",
+            "max_gap": 5,
+            "context_enabled": False,
+        },
+    })
+    profile_a = saved_a["profiles"][0]
+    id_a = profile_a["id"]
+    assert saved_a["active_profile_id"] == id_a
+    assert saved_a["vision_config"]["model"] == "model-a"
+    assert saved_a["vision_config"]["api_key"] != "sk-a"
+    assert "*" in saved_a["vision_config"]["api_key"]
+
+    saved_b = service.save_vision_profile({
+        "name": "便宜 B",
+        "config": {
+            "base_url": "https://b.example/v1",
+            "api_key": "sk-b",
+            "model": "model-b",
+            "max_gap": 4,
+            "max_images": 20,
+            "context_enabled": True,
+        },
+    })
+    id_b = saved_b["active_profile_id"]
+    assert id_b != id_a
+
+    activated = service.activate_vision_profile(id_a)
+    assert activated["active_profile_id"] == id_a
+    current = service.get_config()
+    assert current.base_url == "https://a.example/v1"
+    assert current.api_key == "sk-a"
+    assert current.model == "model-a"
+
+    updated = service.save_vision_profile({
+        "id": id_a,
+        "name": "主力 A",
+        "config": {"model": "model-a2"},
+    })
+    assert updated["active_profile_id"] == id_a
+    current = service.get_config()
+    assert current.api_key == "sk-a"
+    assert current.model == "model-a2"
+    assert current.max_gap == 5
+
+    with pytest.raises(ValueError, match="同名"):
+        service.save_vision_profile({
+            "name": "便宜 B",
+            "config": {"base_url": "https://c.example/v1", "api_key": "sk-c", "model": "model-c"},
+        })
+
+    listed = service.list_vision_profiles()
+    assert all("*" in item["config"]["api_key"] for item in listed["profiles"])
+    assert "sk-a" not in listed["profiles"][0]["config"]["api_key"]
+
+    deleted_b = service.delete_vision_profile(id_b)
+    assert deleted_b["active_profile_id"] == id_a
+    deleted_a = service.delete_vision_profile(id_a)
+    assert deleted_a["active_profile_id"] == ""
+    assert deleted_a["profiles"] == []
+    assert service.get_config().model == "model-a2"
 
 
 def test_vision_client_posts_openai_compatible_payload(tmp_path):
@@ -654,6 +861,36 @@ def test_list_missing_comics_skips_filled_ones(tmp_path, monkeypatch):
     assert missing[1]["missing_vibe"] is False and missing[1]["missing_catalog"] is True
 
 
+def test_list_missing_comics_skips_pending_drafts_and_failures(tmp_path, monkeypatch):
+    import application.vision_metadata_service as module
+    from domain.comic import Comic
+
+    monkeypatch.setattr(module, "get_meta_dir", lambda mode=None: str(tmp_path))
+    service = module.VisionMetadataService(
+        config_repo=_FakeConfigRepo(),
+        comic_repo=_BatchComicRepo([
+            Comic(id="c1", title="有待确认草稿", total_units=1),
+            Comic(id="c2", title="有失败记录", total_units=2),
+            Comic(id="c3", title="全新缺失", total_units=3),
+        ]),
+        tag_repo=_FakeTagRepo(),
+    )
+    service._write_drafts({
+        "c1": {"comic_id": "c1", "status": "ready", "draft": {"vibe": "v", "catalog": "c", "tags": []}}
+    })
+    service._write_failures({
+        "c2": {"comic_id": "c2", "title": "有失败记录", "error": "模型返回里没有 JSON 对象", "at": "2026-01-01T00:00:00"}
+    })
+
+    assert [item["comic_id"] for item in service.list_missing_comics()] == ["c3"]
+
+    with_pending = service.list_missing_comics(include_pending=True)
+    assert {item["comic_id"] for item in with_pending} == {"c1", "c2", "c3"}
+
+    explicit_all = service.list_missing_comics(only_missing=False)
+    assert {item["comic_id"] for item in explicit_all} == {"c1", "c2", "c3"}
+
+
 def test_start_batch_queues_and_writes_drafts(tmp_path, monkeypatch):
     import time
 
@@ -698,6 +935,54 @@ def test_start_batch_queues_and_writes_drafts(tmp_path, monkeypatch):
     assert final["done"] == 2
     assert final["failed"] == 0
     assert service.get_draft("c1")["draft"]["vibe"] == "梗概"
+
+
+def test_start_batch_selected_failures_includes_existing_failure(tmp_path, monkeypatch):
+    import time
+
+    import application.vision_metadata_service as module
+    from domain.comic import Comic
+    from domain.config.entity import VisionConfig
+
+    monkeypatch.setattr(module, "get_meta_dir", lambda mode=None: str(tmp_path))
+    monkeypatch.setattr(module, "BATCH_DELAY_SECONDS", 0)
+    monkeypatch.delenv("BACKEND_RUNTIME_PROFILE", raising=False)
+
+    config = VisionConfig(base_url="https://example.com/v1", api_key="sk-key", model="fake-vl")
+    service = module.VisionMetadataService(
+        config_repo=_FakeConfigRepo(config),
+        comic_repo=_BatchComicRepo([
+            Comic(id="c1", title="失败待重试", total_units=3),
+            Comic(id="c2", title="未选择", total_units=2),
+        ]),
+        tag_repo=_FakeTagRepo(),
+    )
+    service.record_failure("c1", "模型返回里没有 JSON 对象", error_type="no_json", raw_output="不是 JSON")
+    assert len(service.list_failures()) == 1
+
+    def fake_build_draft(comic_id, cfg, state):
+        state["pages"] = [1]
+        return {
+            "comic_id": comic_id,
+            "title": "重试成功",
+            "status": "ready",
+            "draft": {"vibe": "v", "catalog": "c", "tags": []},
+        }
+
+    monkeypatch.setattr(service, "_build_draft", fake_build_draft)
+
+    state = service.start_batch(comic_ids=["c1"])
+    assert state["running"] is True
+    assert state["total"] == 1
+    assert [item["comic_id"] for item in state["items"]] == ["c1"]
+
+    deadline = time.time() + 5
+    while time.time() < deadline and service.batch_state()["running"]:
+        time.sleep(0.05)
+
+    assert service.get_draft("c1") is not None
+    assert service.get_draft("c2") is None
+    assert service.list_failures() == []
 
 
 def test_start_batch_requires_vision_config(tmp_path, monkeypatch):
@@ -844,20 +1129,58 @@ def test_failure_is_recorded_listed_and_cleared(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "get_meta_dir", lambda mode=None: str(tmp_path))
     service = module.VisionMetadataService(
         config_repo=_FakeConfigRepo(),
-        comic_repo=_BatchComicRepo([Comic(id="c1", title="某本", total_units=5)]),
+        comic_repo=_BatchComicRepo([
+            Comic(id="c1", title="某本", cover_path="/static/cover/c1.jpg", total_units=5)
+        ]),
         tag_repo=_FakeTagRepo(),
     )
 
-    service.record_failure("c1", "接口返回 401: invalid key")
-    failures = service.list_failures()
+    service.record_failure(
+        "c1",
+        "接口返回 401: invalid key",
+        raw_output="模型原始返回",
+    )
+    failures = service.list_failures(enrich=True)
     assert len(failures) == 1
     assert failures[0]["comic_id"] == "c1"
     assert failures[0]["title"] == "某本"
+    assert failures[0]["cover_path"] == "/static/cover/c1.jpg"
+    assert failures[0]["error_type"] == "api_error"
+    assert failures[0]["error_label"] == "模型接口错误"
+    assert failures[0]["raw_output"] == "模型原始返回"
     assert "401" in failures[0]["error"]
 
     assert service.clear_failure("c1") is True
     assert service.list_failures() == []
     assert service.clear_failure("c1") is False
+
+
+def test_list_failures_enriches_legacy_record_with_cover_and_label(tmp_path, monkeypatch):
+    import application.vision_metadata_service as module
+    from domain.comic import Comic
+
+    monkeypatch.setattr(module, "get_meta_dir", lambda mode=None: str(tmp_path))
+    service = module.VisionMetadataService(
+        config_repo=_FakeConfigRepo(),
+        comic_repo=_BatchComicRepo([
+            Comic(id="c1", title="某本", cover_path="/static/cover/c1.jpg", total_units=5)
+        ]),
+        tag_repo=_FakeTagRepo(),
+    )
+    service._write_failures({
+        "c1": {
+            "comic_id": "c1",
+            "title": "旧记录标题",
+            "error": "模型返回里没有 JSON 对象",
+            "at": "2026-01-01T00:00:00",
+        }
+    })
+
+    failure = service.list_failures(enrich=True)[0]
+    assert failure["error_type"] == "no_json"
+    assert failure["error_label"] == "输出里没有 JSON 对象"
+    assert failure["title"] == "某本"
+    assert failure["cover_path"] == "/static/cover/c1.jpg"
 
 
 def test_batch_failure_keeps_reason(tmp_path, monkeypatch):
@@ -894,3 +1217,48 @@ def test_batch_failure_keeps_reason(tmp_path, monkeypatch):
     failures = service.list_failures()
     assert len(failures) == 1
     assert "JSON" in failures[0]["error"]
+
+
+def test_batch_parse_failure_stores_raw_output_and_type(tmp_path, monkeypatch):
+    import time
+
+    import application.vision_metadata_service as module
+    from domain.comic import Comic
+    from domain.config.entity import VisionConfig
+
+    monkeypatch.setattr(module, "get_meta_dir", lambda mode=None: str(tmp_path))
+    monkeypatch.setattr(module, "BATCH_DELAY_SECONDS", 0)
+    monkeypatch.delenv("BACKEND_RUNTIME_PROFILE", raising=False)
+
+    raw = "我完全没按 JSON 返回，这是模型的整段原始文字。"
+    config = VisionConfig(base_url="https://example.com/v1", api_key="sk-key", model="fake-vl")
+    service = module.VisionMetadataService(
+        config_repo=_FakeConfigRepo(config),
+        comic_repo=_BatchComicRepo([
+            Comic(id="c1", title="格式失败", cover_path="/static/cover/c1.jpg", total_units=3)
+        ]),
+        tag_repo=_FakeTagRepo(),
+    )
+
+    def boom(comic_id, cfg, state):
+        raise module.VisionDraftParseError(
+            "模型返回里没有 JSON 对象",
+            error_type="no_json",
+            raw_output=raw,
+        )
+
+    monkeypatch.setattr(service, "_build_draft", boom)
+
+    service.start_batch()
+    deadline = time.time() + 5
+    while time.time() < deadline and service.batch_state()["running"]:
+        time.sleep(0.05)
+
+    item = service.batch_state()["items"][0]
+    assert item["error_type"] == "no_json"
+    assert "raw_output" not in item
+    failure = service.list_failures(enrich=True)[0]
+    assert failure["error_type"] == "no_json"
+    assert failure["error_label"] == "输出里没有 JSON 对象"
+    assert failure["raw_output"] == raw
+    assert failure["cover_path"] == "/static/cover/c1.jpg"

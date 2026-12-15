@@ -170,6 +170,12 @@ const routes = [
         meta: { title: '数据库整理' }
       },
       {
+        path: 'ai',
+        name: 'AiFeatures',
+        component: () => import('@/views/AiFeatures.vue'),
+        meta: { title: 'AI 功能' }
+      },
+      {
         path: 'search',
         name: 'GlobalSearch',
         component: () => import('@/views/search/GlobalSearch.vue'),
