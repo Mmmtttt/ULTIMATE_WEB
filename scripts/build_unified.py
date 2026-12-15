@@ -43,6 +43,7 @@ BASE_BACKEND_EXCLUDE_DIRS = {
 }
 BASE_BACKEND_EXCLUDE_FILES = {
     ".DS_Store",
+    "server_config.json",
 }
 
 # Android staging keeps `third_party` as build-only input so the packaging step
@@ -265,10 +266,8 @@ def build_target(target: Dict, frontend_dist_dir: Path, output_dir: Path, app_ve
             frontend_target_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(frontend_server_file, frontend_target_dir / "frontend_server.py")
 
-    server_config_src = ROOT_DIR / "server_config.json"
-    if server_config_src.exists():
-        shutil.copy2(server_config_src, target_dir / "server_config.json")
-
+    # Never distribute the build machine's password or its authentication opt-out.
+    # The installed backend initializes server_config.json on first launch.
     write_runtime_env(target, target_dir, app_version)
     write_launchers(target, target_dir)
     write_manifest(target, target_dir, app_version)

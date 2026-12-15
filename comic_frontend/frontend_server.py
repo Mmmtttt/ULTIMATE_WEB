@@ -22,23 +22,17 @@ _BACKEND_SRC = Path(__file__).resolve().parents[1] / "comic_backend"
 if str(_BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(_BACKEND_SRC))
 
-import copy  # noqa: E402
 from core.config_paths import (  # noqa: E402
-    DEFAULT_SERVER_CONFIG,
     SERVER_CONFIG_PATH,
     APP_CONFIG_DIR,
+    load_server_config,
+    resolve_auth_enabled,
 )
 from core.ssl_cert import get_ssl_context_tuple  # noqa: E402
 
 
 def _load_server_config():
-    if os.path.exists(SERVER_CONFIG_PATH):
-        try:
-            with open(SERVER_CONFIG_PATH, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return copy.deepcopy(DEFAULT_SERVER_CONFIG)
+    return load_server_config(SERVER_CONFIG_PATH)
 
 
 def _get_server_config_mtime():
@@ -80,7 +74,7 @@ def _as_bool(value, default: bool = False) -> bool:
 
 
 def _is_auth_enabled() -> bool:
-    return _as_bool(SERVER_CONFIG.get("auth", {}).get("enabled", False), default=False)
+    return resolve_auth_enabled(SERVER_CONFIG)
 
 
 def _resolve_frontend_host() -> str:
@@ -187,31 +181,23 @@ def _resolve_frontend_dist_dir() -> str:
     return ""
 
 
-def _resolve_normal_backend_base() -> str:
-    """Base URL for the normal (auth-required) backend."""
-    host = "127.0.0.1"
-    port = int(SERVER_CONFIG.get("auth", {}).get("normal_port", 5001))
-    ssl = _as_bool(SERVER_CONFIG.get("backend", {}).get("ssl_enabled", True), default=True)
+def _backend_base(port_env: str, configured_port: int) -> str:
+    port = int(os.environ.get(port_env) or configured_port)
+    ssl = _as_bool(os.environ.get("BACKEND_SSL_ENABLED", SERVER_CONFIG.get("backend", {}).get("ssl_enabled")), default=True)
     protocol = "https" if ssl else "http"
-    return f"{protocol}://{host}:{port}"
+    return f"{protocol}://127.0.0.1:{port}"
+
+
+def _resolve_normal_backend_base() -> str:
+    return _backend_base("BACKEND_NORMAL_PORT", SERVER_CONFIG.get("auth", {}).get("normal_port", 5001))
 
 
 def _resolve_private_backend_base() -> str:
-    """Base URL for the private (no auth) backend."""
-    host = "127.0.0.1"
-    port = int(SERVER_CONFIG.get("auth", {}).get("private_port", 5000))
-    ssl = _as_bool(SERVER_CONFIG.get("backend", {}).get("ssl_enabled", True), default=True)
-    protocol = "https" if ssl else "http"
-    return f"{protocol}://{host}:{port}"
+    return _backend_base("BACKEND_PRIVATE_PORT", SERVER_CONFIG.get("auth", {}).get("private_port", 5000))
 
 
 def _resolve_single_backend_base() -> str:
-    """Base URL for legacy/single-backend mode."""
-    host = "127.0.0.1"
-    port = int(SERVER_CONFIG.get("backend", {}).get("port", 5000))
-    ssl = _as_bool(SERVER_CONFIG.get("backend", {}).get("ssl_enabled", True), default=True)
-    protocol = "https" if ssl else "http"
-    return f"{protocol}://{host}:{port}"
+    return _backend_base("BACKEND_PORT", SERVER_CONFIG.get("backend", {}).get("port", 5000))
 
 
 # ---------- proxy helpers ----------

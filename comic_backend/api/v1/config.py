@@ -1,4 +1,3 @@
-import json
 import copy
 import os
 import shutil
@@ -19,6 +18,8 @@ from core.constants import (
     COMIC_RECOMMENDATION_CACHE_DIR,
     DATA_DIR,
     DEFAULT_SERVER_CONFIG,
+    load_server_config,
+    save_server_config,
     resolve_configured_data_dir,
     SERVER_CONFIG_PATH,
     VIDEO_RECOMMENDATION_CACHE_DIR,
@@ -86,19 +87,11 @@ def _default_server_config():
 
 
 def _load_server_config():
-    if os.path.exists(SERVER_CONFIG_PATH):
-        try:
-            with open(SERVER_CONFIG_PATH, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception as e:
-            error_logger.error(f"读取 server_config.json 失败: {e}")
-    return _default_server_config()
+    return load_server_config(SERVER_CONFIG_PATH)
 
 
 def _save_server_config(config):
-    os.makedirs(os.path.dirname(SERVER_CONFIG_PATH), exist_ok=True)
-    with open(SERVER_CONFIG_PATH, 'w', encoding='utf-8') as f:
-        json.dump(config, f, ensure_ascii=False, indent=2)
+    save_server_config(SERVER_CONFIG_PATH, config)
 
 
 def _resolve_data_dir(path_value):

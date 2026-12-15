@@ -19,8 +19,8 @@
     "data_dir": "./../UltimateData"
   },
   "auth": {
-    "enabled": false,
-    "password": "",
+    "enabled": true,
+    "password": "123456",
     "private_data_dir": "UltimateData_private",
     "private_port": 5000,
     "normal_port": 5001,

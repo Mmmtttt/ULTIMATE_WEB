@@ -1,7 +1,6 @@
 import atexit
-import copy
-import json
 import os
+import secrets
 import sys
 import threading
 import uuid
@@ -22,12 +21,12 @@ from core.constants import (
     COMIC_DIR,
     COVER_DIR,
     DATA_DIR,
-    DEFAULT_SERVER_CONFIG,
     SERVER_CONFIG_PATH,
     STATIC_DIR,
     VIDEO_DIR,
     ensure_storage_layout,
 )
+from core.config_paths import load_server_config, resolve_auth_enabled, resolve_auth_password
 from core.storage_layout import (
     SPACE_MODE_NORMAL,
     SPACE_MODE_PRIVATE,
@@ -50,17 +49,9 @@ from infrastructure.persistence.repositories.tag_repository_impl import TagJsonR
 from infrastructure.persistence.repositories.config_repository_impl import ConfigJsonRepository
 
 
-def load_server_config():
-    if os.path.exists(SERVER_CONFIG_PATH):
-        try:
-            with open(SERVER_CONFIG_PATH, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return copy.deepcopy(DEFAULT_SERVER_CONFIG)
-
-
-SERVER_CONFIG = load_server_config()
+SERVER_CONFIG = load_server_config(SERVER_CONFIG_PATH)
+# Both spaces must verify the same tokens, but separate installations must not.
+_RUNTIME_SECRET = secrets.token_hex(32)
 
 
 class _QuietHealthRequestHandler(WSGIRequestHandler):
@@ -114,20 +105,11 @@ def _is_android_runtime() -> bool:
 # ========== Auth 配置 ==========
 
 def _resolve_auth_enabled() -> bool:
-    env_auth = os.environ.get("BACKEND_AUTH_ENABLED")
-    if env_auth is not None:
-        return _as_bool(env_auth, default=False)
-    return _as_bool(
-        SERVER_CONFIG.get("auth", {}).get("enabled", False),
-        default=False,
-    )
+    return resolve_auth_enabled(SERVER_CONFIG)
 
 
 def _resolve_auth_password() -> str:
-    env_pwd = str(os.environ.get("BACKEND_AUTH_PASSWORD", "")).strip()
-    if env_pwd:
-        return env_pwd
-    return str(SERVER_CONFIG.get("auth", {}).get("password", "") or "").strip()
+    return resolve_auth_password(SERVER_CONFIG)
 
 
 def _resolve_private_port() -> int:
@@ -155,9 +137,9 @@ def _resolve_secret_key() -> str:
     if env_key:
         return env_key
     cfg_key = str(SERVER_CONFIG.get("auth", {}).get("secret_key", "") or "").strip()
-    if cfg_key:
+    if cfg_key and cfg_key != "ultimate-web-default-secret-key-change-me":
         return cfg_key
-    return "ultimate-web-default-secret-key-change-me"
+    return _RUNTIME_SECRET
 
 
 def _is_sync_request_allowed_without_session(path: str) -> bool:
@@ -614,8 +596,7 @@ def create_app(space_mode: str = SPACE_MODE_NORMAL, require_auth: bool = False) 
 
 # ========== 单 app 兼容（旧模式）==========
 # 保留全局 app 变量，供外部模块引用（向后兼容）
-# 当 auth 未启用时，使用 normal 模式的 app
-app = create_app(space_mode=SPACE_MODE_NORMAL, require_auth=False)
+app = create_app(space_mode=SPACE_MODE_NORMAL, require_auth=_resolve_auth_enabled())
 
 
 # ========== 初始化函数 ==========
@@ -771,10 +752,8 @@ def run_backend_server(host=None, port=None, debug=None):
         _resolve_normal_port(),
     )
 
-    if not auth_enabled or not password:
+    if not auth_enabled:
         # 旧模式：单 app 启动
-        if auth_enabled and not password:
-            app_logger.warning("Auth enabled but password is empty, falling back to single mode")
         run_space_init(SPACE_MODE_NORMAL)
         _write_runtime_boot_log(
             f"single-space listener mode='normal' protocol={protocol!r} "

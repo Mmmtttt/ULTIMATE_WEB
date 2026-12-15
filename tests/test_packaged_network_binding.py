@@ -24,6 +24,22 @@ def _load_build_unified_module():
     return module
 
 
+def test_packages_do_not_inherit_local_login_settings(tmp_path, monkeypatch):
+    build = _load_build_unified_module()
+    backend = tmp_path / "comic_backend"
+    backend.mkdir()
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    for folder in (tmp_path, backend):
+        (folder / "server_config.json").write_text('{"auth":{"enabled":false}}', encoding="utf-8")
+    monkeypatch.setattr(build, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(build, "BACKEND_DIR", backend)
+    for platform in ("windows", "linux", "android"):
+        target = {"id": platform, "runtime_profile": "full", "third_party_enabled": False}
+        staged = build.build_target(target, dist, tmp_path / "out", "1.2.3")
+        assert not list(staged.rglob("server_config.json"))
+
+
 def test_desktop_build_workspace_launchers_bind_backend_to_loopback():
     build_unified = _load_build_unified_module()
     workspace_tmp_root = ROOT_DIR / ".codex_test_runtime"

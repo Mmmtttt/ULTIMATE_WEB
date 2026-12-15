@@ -1,10 +1,11 @@
-import json
 import os
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from flask import Blueprint, current_app, request, session, jsonify
 
-from core.config_paths import DEFAULT_SERVER_CONFIG, SERVER_CONFIG_PATH, _load_server_config
+from core.config_paths import (
+    SERVER_CONFIG_PATH, _load_server_config, resolve_auth_enabled, resolve_auth_password, save_server_config,
+)
 from core.storage_layout import SPACE_MODE_NORMAL
 from infrastructure.logger import app_logger
 
@@ -44,32 +45,15 @@ def _is_normal_auth_token_valid() -> bool:
         return False
 
 
-def _get_auth_config():
-    try:
-        return (_load_server_config() or {}).get("auth", {}) or {}
-    except Exception:
-        return {}
-
-
-def _save_server_config(config: dict) -> None:
-    os.makedirs(os.path.dirname(SERVER_CONFIG_PATH) or ".", exist_ok=True)
-    with open(SERVER_CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(config, f, ensure_ascii=False, indent=2)
-
-
 def is_auth_enabled() -> bool:
-    cfg = _get_auth_config()
-    return bool(cfg.get("enabled", False))
+    return bool(current_app.config.get("REQUIRE_AUTH")) or resolve_auth_enabled(_load_server_config())
 
 
 def get_correct_password() -> str:
-    cfg = _get_auth_config()
-    return str(cfg.get("password", "") or "").strip()
+    return resolve_auth_password(_load_server_config())
 
 
 def is_authenticated() -> bool:
-    if not is_auth_enabled():
-        return True
     return bool(session.get("authenticated", False)) or (
         _is_normal_space() and _is_normal_auth_token_valid()
     )
@@ -171,16 +155,14 @@ def update_password():
     if not password:
         return jsonify({"code": 400, "msg": "新密码不能为空", "data": None}), 400
 
-    server_config = _load_server_config() or {}
-    if not isinstance(server_config, dict):
-        server_config = dict(DEFAULT_SERVER_CONFIG)
+    if os.environ.get("BACKEND_AUTH_PASSWORD", "").strip() or not resolve_auth_enabled({}):
+        return jsonify({"code": 409, "msg": "项目认证由环境变量控制，请修改环境变量后重启", "data": None}), 409
+
+    server_config = _load_server_config()
     auth_config = server_config.setdefault("auth", {})
-    if not isinstance(auth_config, dict):
-        auth_config = {}
-        server_config["auth"] = auth_config
     auth_config["enabled"] = True
     auth_config["password"] = password
-    _save_server_config(server_config)
+    save_server_config(SERVER_CONFIG_PATH, server_config)
     session["authenticated"] = True
     app_logger.info("[auth] project password updated from %s", request.remote_addr)
     return jsonify({

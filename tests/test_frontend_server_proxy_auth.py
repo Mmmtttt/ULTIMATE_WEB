@@ -56,6 +56,20 @@ def _configure_frontend_server(frontend_server, tmp_path: Path, config: dict) ->
     frontend_server._refresh_server_config_if_changed()
 
 
+def test_gateway_uses_first_run_defaults_and_environment_ports(tmp_path, monkeypatch):
+    gateway = _load_frontend_server()
+    _configure_frontend_server(gateway, tmp_path, {})
+    monkeypatch.delenv("BACKEND_AUTH_ENABLED", raising=False)
+    monkeypatch.setenv("BACKEND_NORMAL_PORT", "5101")
+    monkeypatch.setenv("BACKEND_PRIVATE_PORT", "5102")
+    monkeypatch.setenv("BACKEND_SSL_ENABLED", "false")
+    assert gateway._is_auth_enabled()
+    assert gateway._resolve_normal_backend_base() == "http://127.0.0.1:5101"
+    assert gateway._resolve_private_backend_base() == "http://127.0.0.1:5102"
+    monkeypatch.setenv("BACKEND_AUTH_ENABLED", "0")
+    assert not gateway._is_auth_enabled()
+
+
 class FakeResponse:
     def __init__(self, payload: dict | bytes, *, status_code: int = 200, headers: dict | None = None):
         self.status_code = status_code

@@ -28,6 +28,9 @@ function setNormalAuthToken(token) {
 }
 
 function applySpaceApiBase(mode) {
+  if (import.meta.env.DEV && typeof document !== 'undefined') {
+    document.cookie = `ultimate_dev_space=${mode}; Path=/; SameSite=Lax`
+  }
   const hasRuntimeSpaceEndpoints = typeof window !== 'undefined'
     && window.__ULTIMATE_SPACE_API_BASES
     && typeof window.__ULTIMATE_SPACE_API_BASES === 'object'

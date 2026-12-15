@@ -18,6 +18,7 @@ function appDataDir() {
 function loadServerConfig() {
   const candidates = [
     process.env.SERVER_CONFIG_PATH,
+    process.env.ULTIMATE_CONFIG_DIR && path.join(process.env.ULTIMATE_CONFIG_DIR, 'server_config.json'),
     path.join(rootDir, '..', 'server_config.json'),
     path.join(appDataDir(), 'ULTIMATE_WEB', 'server_config.json')
   ].filter(Boolean)
@@ -34,7 +35,7 @@ function loadServerConfig() {
 
 function loadSslOptions(serverConfig) {
   if (serverConfig.backend?.ssl_enabled === false) return null
-  const sslDir = path.join(appDataDir(), 'ULTIMATE_WEB', 'ssl')
+  const sslDir = path.join(process.env.ULTIMATE_CONFIG_DIR || path.join(appDataDir(), 'ULTIMATE_WEB'), 'ssl')
   const cert = path.join(sslDir, 'cert.pem')
   const key = path.join(sslDir, 'key.pem')
   if (!fs.existsSync(cert) || !fs.existsSync(key)) return null

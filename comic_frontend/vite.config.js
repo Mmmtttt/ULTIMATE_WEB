@@ -8,7 +8,8 @@ import os from 'os'
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
 function loadServerConfig() {
-  const envConfigPath = process.env.SERVER_CONFIG_PATH
+  const envConfigPath = process.env.SERVER_CONFIG_PATH ||
+    (process.env.ULTIMATE_CONFIG_DIR && resolve(process.env.ULTIMATE_CONFIG_DIR, 'server_config.json'))
   if (envConfigPath && existsSync(envConfigPath)) {
     try {
       return JSON.parse(readFileSync(envConfigPath, 'utf-8'))
@@ -43,7 +44,7 @@ function loadServerConfig() {
   return {
     backend: { host: '0.0.0.0', port: 5000, ssl_enabled: true },
     frontend: { host: '0.0.0.0', port: 5173 },
-    auth: { enabled: false, normal_port: 5001, private_port: 5000 }
+    auth: { enabled: true, normal_port: 5001, private_port: 5000 }
   }
 }
 
@@ -51,7 +52,7 @@ function resolveSslCertPaths() {
   const appData = process.env.APPDATA || (process.platform === 'darwin'
     ? `${process.env.HOME}/Library/Application Support`
     : `${process.env.HOME}/.config`)
-  const sslDir = resolve(appData, 'ULTIMATE_WEB', 'ssl')
+  const sslDir = resolve(process.env.ULTIMATE_CONFIG_DIR || resolve(appData, 'ULTIMATE_WEB'), 'ssl')
   return {
     cert: resolve(sslDir, 'cert.pem'),
     key: resolve(sslDir, 'key.pem')
@@ -64,15 +65,37 @@ const backendConfig = serverConfig.backend || {}
 const authConfig = serverConfig.auth || {}
 
 // auth 启用时，开发环境默认连接 normal 端口（需要认证）
-const authEnabled = !!authConfig.enabled
+const authSetting = process.env.BACKEND_AUTH_ENABLED?.trim() || authConfig.enabled
+const authEnabled = !['0', 'false', 'no', 'off'].includes(String(authSetting).trim().toLowerCase())
 const backendPort = authEnabled
-  ? (authConfig.normal_port || 5001)
-  : (backendConfig.port || 5000)
+  ? (process.env.BACKEND_NORMAL_PORT || authConfig.normal_port || 5001)
+  : (process.env.BACKEND_PORT || backendConfig.port || 5000)
 
-const backendSslEnabled = backendConfig.ssl_enabled !== false
+const backendSslEnabled = !['0', 'false', 'no', 'off'].includes(
+  String(process.env.BACKEND_SSL_ENABLED || (backendConfig.ssl_enabled ?? true)).trim().toLowerCase()
+)
 const backendProtocol = backendSslEnabled ? 'https' : 'http'
 const backendHost = backendConfig.host === '0.0.0.0' ? '127.0.0.1' : (backendConfig.host || '127.0.0.1')
 const backendTarget = `${backendProtocol}://${backendHost}:${backendPort}`
+const privatePort = process.env.BACKEND_PRIVATE_PORT || authConfig.private_port || 5000
+const privateTarget = `${backendProtocol}://${backendHost}:${privatePort}`
+
+// Keep the proxy target request-local: two browsers can use different spaces.
+const spaceProxy = {
+  name: 'ultimate-space-proxy',
+  configureServer(server) {
+    if (!authEnabled) return
+    server.middlewares.use((req, _res, next) => {
+      const url = new URL(req.url, 'http://localhost')
+      if (/^\/(api|static|media)\//.test(url.pathname) && !url.pathname.startsWith('/api/v1/auth/')) {
+        const mode = url.searchParams.get('space_mode') ||
+          req.headers.cookie?.match(/(?:^|;\s*)ultimate_dev_space=(normal|private)(?:;|$)/)?.[1]
+        if (mode === 'private') req.url = '/__private' + req.url
+      }
+      next()
+    })
+  }
+}
 
 let viteHttpsConfig = false
 if (backendSslEnabled) {
@@ -97,7 +120,7 @@ console.log(`[vite] Backend target: ${backendTarget}`)
 console.log(`[vite] Auth enabled: ${authEnabled}`)
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), spaceProxy],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src')
@@ -108,21 +131,16 @@ export default defineConfig({
     port: frontendConfig.port || 5173,
     https: viteHttpsConfig,
     proxy: {
-      '/api': {
+      '^/(api|static|media)/': {
         target: backendTarget,
         changeOrigin: true,
-        secure: !backendSslEnabled ? true : false,
-        rewrite: (path) => path
+        secure: !backendSslEnabled
       },
-      '/static': {
-        target: backendTarget,
+      '^/__private/(api|static|media)/': {
+        target: authEnabled ? privateTarget : backendTarget,
         changeOrigin: true,
-        secure: !backendSslEnabled ? true : false
-      },
-      '/media': {
-        target: backendTarget,
-        changeOrigin: true,
-        secure: !backendSslEnabled ? true : false
+        secure: !backendSslEnabled,
+        rewrite: path => path.slice('/__private'.length)
       }
     }
   },

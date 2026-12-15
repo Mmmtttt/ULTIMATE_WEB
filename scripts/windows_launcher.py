@@ -8,7 +8,6 @@ blue-gray surfaces and uses the web brand image when Pillow is available.
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import queue
@@ -119,7 +118,7 @@ def _read_server_config(root: Path, env: Optional[Dict[str, str]] = None) -> dic
         if not path.exists():
             continue
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
     return {}
@@ -180,7 +179,8 @@ def _resolve_private_data_path(root: Path, config: dict) -> Path:
 def _space_ports(config: dict) -> dict[str, Optional[int]]:
     backend = config.get("backend") or {}
     auth = config.get("auth") or {}
-    auth_enabled = _config_bool(auth.get("enabled")) and bool(str(auth.get("password", "")).strip())
+    override = os.environ.get("BACKEND_AUTH_ENABLED", "").strip()
+    auth_enabled = _config_bool(override or auth.get("enabled"), True)
     if not auth_enabled:
         return {"private": None, "normal": _port(backend.get("port"), 5000)}
     return {
@@ -989,7 +989,13 @@ class LauncherApp:
             messagebox.showerror("配置无效", str(exc), parent=dialog)
             return
 
-        config = copy.deepcopy(self.config)
+        # The backend may have initialized or changed the password since launch.
+        self.config_path = _active_config_path(self.root, self.runtime_env)
+        try:
+            config = json.loads(self.config_path.read_text(encoding="utf-8-sig")) if self.config_path.exists() else {}
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("读取配置失败", str(exc), parent=dialog)
+            return
         backend = config.setdefault("backend", {})
         frontend = config.setdefault("frontend", {})
         auth = config.setdefault("auth", {})

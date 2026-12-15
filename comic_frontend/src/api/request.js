@@ -37,7 +37,7 @@ request.interceptors.request.use(
     }
     const normalAuthToken = authStore?.normalAuthToken
       || (typeof window !== 'undefined' ? window.__ULTIMATE_NORMAL_AUTH_TOKEN : '')
-    if (authStore?.mode === 'normal' && normalAuthToken) {
+    if (normalAuthToken && (!authStore || authStore.mode === 'normal')) {
       config.headers['X-Ultimate-Normal-Token'] = normalAuthToken
     }
 

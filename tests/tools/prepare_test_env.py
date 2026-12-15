@@ -485,6 +485,7 @@ def prepare_profile(profile: str, clean: bool = True) -> Dict[str, str]:
     _write_json(
         server_config_path,
         {
+            "auth": {"enabled": False, "password": "test-only"},
             "backend": {
                 "host": "127.0.0.1",
                 "port": 5000,

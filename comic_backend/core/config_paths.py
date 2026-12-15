@@ -1,7 +1,13 @@
+import copy
+import errno
 import json
 import os
 import shutil
 import sys
+import tempfile
+
+
+DEFAULT_PROJECT_PASSWORD = "123456"
 
 
 DEFAULT_SERVER_CONFIG = {
@@ -23,8 +29,8 @@ DEFAULT_SERVER_CONFIG = {
     },
     "storage": {"data_dir": "./../UltimateData"},
     "auth": {
-        "enabled": False,
-        "password": "",
+        "enabled": True,
+        "password": DEFAULT_PROJECT_PASSWORD,
         "private_data_dir": "UltimateData_private",
         "private_port": 5000,
         "normal_port": 5001,
@@ -141,13 +147,62 @@ def _load_json_template(template_path: str, fallback: dict) -> dict:
                 return loaded
     except Exception:
         pass
-    return dict(fallback)
+    return copy.deepcopy(fallback)
+
+
+def save_server_config(path: str, config: dict) -> None:
+    """Publish complete JSON so the gateway never reads a half-written password."""
+    path = os.path.realpath(path)
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, delete=False)
+    try:
+        with tmp:
+            json.dump(config, tmp, ensure_ascii=False, indent=2)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        try:
+            os.replace(tmp.name, path)
+        except OSError as exc:
+            # Docker Compose can mount server_config.json as a single file.
+            if exc.errno != errno.EBUSY or not os.path.isfile(path):
+                raise
+            shutil.copyfile(tmp.name, path)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def load_server_config(path: str) -> dict:
+    with open(path, encoding="utf-8-sig") as stream:
+        config = json.load(stream)
+    if not isinstance(config, dict) or not isinstance(config.get("auth", {}), dict):
+        raise ValueError("Invalid server_config.json: expected an object with an optional auth object")
+    return config
+
+
+def resolve_auth_enabled(config: dict) -> bool:
+    override = os.environ.get("BACKEND_AUTH_ENABLED", "").strip()
+    value = override or config.get("auth", {}).get("enabled", True)
+    return str(value).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _configured_password(config: dict) -> str:
+    password = config.get("auth", {}).get("password")
+    return "" if password is None else str(password).strip()
+
+
+def resolve_auth_password(config: dict) -> str:
+    return os.environ.get("BACKEND_AUTH_PASSWORD", "").strip() or _configured_password(config) or DEFAULT_PROJECT_PASSWORD
 
 
 def _create_config_from_template(path: str, template_path: str, fallback: dict) -> None:
     parent_dir = os.path.dirname(path) or "."
     os.makedirs(parent_dir, exist_ok=True)
     payload = _load_json_template(template_path, fallback)
+    if fallback is DEFAULT_SERVER_CONFIG:
+        save_server_config(path, payload)
+        return
     with open(path, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
@@ -216,13 +271,24 @@ def resolve_server_config_path() -> str:
     legacy_candidates.append(os.path.abspath(os.path.join(SOURCE_PROJECT_ROOT, "server_config.json")))
     legacy_candidates.append(os.path.abspath(os.path.join(os.getcwd(), "server_config.json")))
 
-    return _resolve_or_init_config_path(
+    path = _resolve_or_init_config_path(
         filename="server_config.json",
         env_key="SERVER_CONFIG_PATH",
         template_path=SERVER_CONFIG_TEMPLATE_PATH,
         fallback=DEFAULT_SERVER_CONFIG,
         legacy_candidates=legacy_candidates,
     )
+    # Only migrate on startup. Never persist an environment override or reset
+    # an existing user's explicit opt-out when filling in a missing password.
+    config = load_server_config(path)
+    auth = config.setdefault("auth", {})
+    missing_password = not _configured_password(config)
+    if "enabled" not in auth or missing_password:
+        auth.setdefault("enabled", True)
+        if missing_password:
+            auth["password"] = DEFAULT_PROJECT_PASSWORD
+        save_server_config(path, config)
+    return path
 
 
 SERVER_CONFIG_PATH = resolve_server_config_path()
@@ -263,13 +329,7 @@ THIRD_PARTY_CONFIG_PATH = resolve_third_party_config_path()
 
 
 def _load_server_config():
-    if os.path.exists(SERVER_CONFIG_PATH):
-        try:
-            with open(SERVER_CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return dict(DEFAULT_SERVER_CONFIG)
+    return load_server_config(SERVER_CONFIG_PATH)
 
 
 def resolve_configured_data_dir(configured_data_dir: str | None = None) -> str:

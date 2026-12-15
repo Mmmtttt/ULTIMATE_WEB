@@ -326,7 +326,7 @@
 
 > **场景**：别人借用了你的电脑，或者你启动服务器，又怕别人也能登录网址查看你的收藏。不用担心~ 本项目可以设置密码，并且使用HTTPs协议哦。如果输入错误的密码，会自动进入另一份隔离的数据空间，里面可放的都是正经内容哦~嘻嘻
 
-首先是登录界面，项目密码默认是 123456 ，不要输错哦~ 输入错误会直接进入隐私空间
+第一次打开就会看到登录界面，默认项目密码是 `123456` ，不要输错哦~ 输入错误会直接进入隐私空间。第一次登录后记得改成自己的密码，尤其是要在局域网里使用的时候。
 <img src="开发者文档/pictures/登录界面.jpg" width="400" />
 
 登录成功后可以更改密码，更改完之后需要重启软件
@@ -516,12 +516,11 @@ docker pull mmmtttt/ultimate_web:latest
 docker run -d \
   --name ultimate_web \
   -p 5000:5000 \
-  -p 5173:5173 \
   -v ./data:/app/comic_backend/data \
   mmmtttt/ultimate_web:latest
 ```
 
-**访问地址**：http://localhost:5173
+**访问地址**：https://localhost:5000
 
 **Docker Hub 镜像地址**：[https://hub.docker.com/repository/docker/mmmtttt/ultimate_web/general](https://hub.docker.com/repository/docker/mmmtttt/ultimate_web/general)
 

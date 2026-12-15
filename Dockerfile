@@ -27,8 +27,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BACKEND_RUNTIME_PROFILE=full \
     BACKEND_ENABLE_THIRD_PARTY=true \
     RAR_BACKEND_MODE=auto \
-    BACKEND_HOST=0.0.0.0 \
-    BACKEND_PORT=5000 \
+    FRONTEND_HOST=0.0.0.0 \
+    FRONTEND_PORT=5000 \
+    BACKEND_HOST=127.0.0.1 \
+    BACKEND_SERVE_FRONTEND=false \
+    BACKEND_PORT=5002 \
+    BACKEND_PRIVATE_PORT=5002 \
+    BACKEND_NORMAL_PORT=5001 \
     BACKEND_DEBUG=0 \
     ULTIMATE_PLUGIN_ROOTS=/app/plugins \
     ULTIMATE_USER_PLUGIN_ROOT=/app/plugins \
@@ -65,10 +70,12 @@ RUN mkdir -p /app/plugins \
 
 COPY comic_backend/ /app/comic_backend/
 COPY config_templates/ /app/config_templates/
+COPY comic_frontend/frontend_server.py /app/comic_frontend/
+COPY scripts/docker_server.py /app/
 COPY --from=frontend-builder /build/comic_frontend/dist /app/comic_frontend/dist
 
 VOLUME ["/app/plugins", "/app/comic_backend/data"]
 
 EXPOSE 5000
 
-CMD ["python", "comic_backend/app.py"]
+CMD ["python", "docker_server.py"]

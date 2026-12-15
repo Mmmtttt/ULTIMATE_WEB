@@ -77,8 +77,11 @@ def test_packaged_service_specs_use_release_binaries(tmp_path):
     assert specs[0].env["BACKEND_SERVE_FRONTEND"] == "false"
 
 
-def test_space_ports_distinguish_single_and_dual_backend_modes():
+def test_space_ports_distinguish_single_and_dual_backend_modes(monkeypatch):
     launcher = _load_launcher()
+    monkeypatch.delenv("BACKEND_AUTH_ENABLED", raising=False)
+    assert launcher._space_ports({}) == {"private": 5000, "normal": 5001}
+    assert launcher._space_ports({"auth": {"enabled": True, "password": ""}}) == {"private": 5000, "normal": 5001}
 
     assert launcher._space_ports({"backend": {"port": 5100}, "auth": {"enabled": False}}) == {
         "private": None,
