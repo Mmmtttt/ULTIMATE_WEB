@@ -5,7 +5,11 @@ from uuid import uuid4
 import pytest
 import requests
 
-from tests.shared.runtime_data import find_by_id, load_json
+from tests.shared.runtime_data import (
+    find_by_id,
+    load_json,
+    read_reading_progress,
+)
 
 
 @pytest.mark.integration
@@ -307,16 +311,18 @@ def test_recommendation_score_update_persists(integration_runtime):
 def test_recommendation_progress_update_persists(integration_runtime):
     """
     用例描述:
-    - 用例目的: 验证推荐进度更新接口能正确持久化进度。
+    - 用例目的: 验证推荐进度只写入独立进度库，不改写推荐主 JSON。
     - 测试步骤:
-      1. 先添加推荐。
+      1. 先添加推荐，并记录推荐主 JSON 的状态。
       2. 调用 PUT /api/v1/recommendation/progress 更新进度。
-      3. 验证文件中进度已更新。
+      3. 验证主 JSON 未变化、进度库已写入，详情接口读取到新页码。
     - 预期结果:
       1. HTTP 200，业务 code=200。
-      2. 文件中对应记录的 current_page 已更新。
+      2. 主 JSON 字节和修改时间保持不变。
+      3. 独立进度库中对应记录为新的 current_page。
     - 历史变更:
       - 2026-03-25: 初始创建，覆盖推荐进度更新主链路。
+      - 2026-12-16: 进度迁移到 reading_progress.db，断言主库零写入。
     """
     base_url = integration_runtime["base_url"]
     meta_dir = integration_runtime["meta_dir"]
@@ -330,6 +336,9 @@ def test_recommendation_progress_update_persists(integration_runtime):
         timeout=5,
     )
 
+    before_bytes = rec_path.read_bytes()
+    before_mtime_ns = rec_path.stat().st_mtime_ns
+
     new_page = 5
 
     response = requests.put(
@@ -342,11 +351,21 @@ def test_recommendation_progress_update_persists(integration_runtime):
     payload = response.json()
     assert payload["code"] == 200
 
-    rec_data = load_json(rec_path)
-    recommendations = rec_data.get("recommendations", [])
-    updated = find_by_id(recommendations, rec_id)
-    assert updated is not None
-    assert updated.get("current_page") == new_page
+    assert rec_path.read_bytes() == before_bytes
+    assert rec_path.stat().st_mtime_ns == before_mtime_ns
+    stored = read_reading_progress(meta_dir, "preview", rec_id)
+    assert stored is not None
+    assert stored["current_page"] == new_page
+
+    detail_response = requests.get(
+        f"{base_url}/api/v1/recommendation/detail",
+        params={"recommendation_id": rec_id},
+        timeout=5,
+    )
+    assert detail_response.status_code == 200
+    detail_payload = detail_response.json()
+    assert detail_payload["code"] == 200
+    assert detail_payload["data"]["current_page"] == new_page
 
 
 @pytest.mark.integration

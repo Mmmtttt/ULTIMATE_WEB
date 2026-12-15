@@ -2,6 +2,7 @@
 from application.list_query_support import filter_media_items, matches_keyword
 from infrastructure.persistence.catalog_index import CatalogIndex
 from infrastructure.persistence.json_storage import JsonStorage
+from infrastructure.persistence.reading_progress import apply_effective_progress
 
 
 DATASETS = {("comic", "local"): "comics", ("comic", "preview"): "recommendations",
@@ -25,6 +26,8 @@ def matching_ids(mode, source, state):
     if result is not None:
         return {row["id"] for row in result.items if semantic is None or row["id"] in semantic}
     rows = JsonStorage(dataset + "_database.json").read().get(dataset, [])
+    if mode == "comic":
+        apply_effective_progress(rows, source)
     rows = filter_media_items(rows, media_type=mode, source=source, **conditions)
     if keyword:
         tags = JsonStorage("tags_database.json").read().get("tags", [])

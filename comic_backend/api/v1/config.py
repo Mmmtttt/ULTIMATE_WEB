@@ -394,9 +394,29 @@ def _build_storage_info(dir_path, label, description=""):
     }
 
 
+def _prepare_progress_for_data_move(src_dir):
+    """Checkpoint/close the progress database before its files are moved."""
+    meta_dir = os.path.join(os.path.abspath(src_dir), "meta_data")
+    try:
+        from infrastructure.persistence.catalog_index.page_count import invalidate_page_count_cache
+        from infrastructure.persistence.reading_progress import (
+            checkpoint_progress_db,
+            close_progress_connections,
+        )
+
+        checkpoint_progress_db(os.path.join(meta_dir, "reading_progress.db"), truncate=True)
+        close_progress_connections(meta_dir)
+        invalidate_page_count_cache()
+    except Exception as exc:
+        from infrastructure.logger import error_logger
+
+        error_logger.warning(f"迁移前关闭进度数据库失败，稍后依赖一致性备份: {exc}")
+
+
 def _move_data_dir(src_dir, dst_dir):
     src_abs = os.path.abspath(src_dir)
     dst_abs = os.path.abspath(dst_dir)
+    _prepare_progress_for_data_move(src_abs)
     skip_top_level = _RUNTIME_MOVE_SKIP_TOP_LEVELS if _is_same_path(src_abs, DATA_DIR) else None
     return _move_data_dir_contents(src_abs, dst_abs, skip_top_level=skip_top_level)
 

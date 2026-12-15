@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
@@ -2181,6 +2181,10 @@ class LocalComicImportService:
                 if str(item.get("id", "")) == comic_record["id"]:
                     status["exists"] = True
                     return data
+            from infrastructure.persistence.progress_maintenance import finalize_pending_delete_for_id
+
+            if not finalize_pending_delete_for_id("local", str(comic_record["id"])):
+                raise OSError("清理待删除阅读进度失败，已阻止重新创建同 ID 漫画")
             comics.append(comic_record)
             data["total_comics"] = len(comics)
             data["last_updated"] = time.strftime("%Y-%m-%d")
@@ -2208,10 +2212,14 @@ class LocalComicImportService:
                 data["comics"] = comics
 
             existing_ids = {str(item.get("id", "")) for item in comics if isinstance(item, dict)}
+            from infrastructure.persistence.progress_maintenance import finalize_pending_delete_for_id
+
             for record in normalized_records:
                 comic_id = str(record.get("id", "")).strip()
                 if not comic_id or comic_id in existing_ids:
                     continue
+                if not finalize_pending_delete_for_id("local", comic_id):
+                    raise OSError("清理待删除阅读进度失败，已阻止重新创建同 ID 漫画")
                 comics.append(record)
                 existing_ids.add(comic_id)
                 status["inserted"] += 1

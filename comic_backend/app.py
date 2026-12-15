@@ -631,6 +631,19 @@ def init_temp_file_cleanup_for_mode(mode: str):
         app_logger.warning(f"Failed to clean .tmp files for {mode} mode: {e}")
 
 
+def init_progress_maintenance_for_mode(mode: str):
+    """Finish unfinished delete/clamp progress maintenance after a restart."""
+    try:
+        set_current_space_mode(mode)
+        from infrastructure.persistence.progress_maintenance import reconcile_progress_maintenance
+
+        summary = reconcile_progress_maintenance()
+        if summary.get("completed") or summary.get("discarded") or summary.get("remaining"):
+            app_logger.info(f"Progress maintenance reconciled for {mode} mode: {summary}")
+    except Exception as e:
+        app_logger.warning(f"Failed to reconcile progress maintenance for {mode} mode: {e}")
+
+
 def init_download_auto_import_for_mode(mode: str):
     """启动下载完成自动导入后台服务（仅当第三方插件启用时）"""
     try:
@@ -682,6 +695,7 @@ def run_common_init():
 def run_space_init(mode: str):
     """运行单个空间的初始化"""
     init_temp_file_cleanup_for_mode(mode)
+    init_progress_maintenance_for_mode(mode)
     init_tag_schema_for_mode(mode)
     init_default_data_for_mode(mode)
     init_backup_for_mode(mode)

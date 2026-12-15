@@ -10,6 +10,11 @@ from typing import Any, Dict, Iterable, List, Sequence
 
 from infrastructure.logger import app_logger, error_logger
 
+from infrastructure.persistence.reading_progress import (
+    default_progress_db_path,
+    mark_degraded,
+)
+
 from .builder import document_stats, rebuild_index
 from .connection import catalog_index_connection, get_catalog_index_path
 from .schema import catalog_search_available
@@ -67,6 +72,72 @@ class CatalogIndex:
         normalized = str(sort_type or "").strip().lower()
         return normalized in SUPPORTED_SORT_TYPES
 
+    @staticmethod
+    def _install_effective_view(conn) -> bool:
+        """Expose effective comic progress through a connection-local view.
+
+        The catalog index intentionally keeps the raw JSON payload.  Every
+        query that can filter/sort/return progress goes through this view so
+        unread filters and read-time ordering use the same values as detail
+        reads without rebuilding the index after each page flip.
+        """
+        progress_path = default_progress_db_path()
+        attached = False
+        if os.path.exists(progress_path):
+            try:
+                conn.execute("ATTACH DATABASE ? AS reading_progress", (progress_path,))
+                attached = True
+            except Exception as exc:
+                mark_degraded(progress_path, f"目录索引挂接进度库失败: {exc}")
+                error_logger.warning(f"挂接进度数据库失败，将使用 JSON 旧值: {exc}")
+        try:
+            if attached:
+                conn.execute(
+                    """
+                    CREATE TEMP VIEW effective_catalog_item AS
+                    SELECT
+                        i.item_key, i.media_type, i.source, i.source_order, i.item_id,
+                        i.title, i.title_jp, i.title_sort_key, i.creator, i.actors_text,
+                        i.code, i.desc, i.search_text, i.score,
+                        CASE WHEN i.media_type = 'comic'
+                             THEN COALESCE(p.current_page, i.current_unit)
+                             ELSE i.current_unit END AS current_unit,
+                        i.total_units, i.create_time,
+                        CASE WHEN i.media_type = 'comic'
+                             THEN COALESCE(p.last_read_time, i.last_access_time)
+                             ELSE i.last_access_time END AS last_access_time,
+                        i.date, i.is_deleted, i.cover_path, i.cover_path_local,
+                        i.custom_order, i.payload_json
+                    FROM catalog_item i
+                    LEFT JOIN reading_progress.comic_progress p
+                        ON i.media_type = 'comic'
+                       AND p.source = i.source
+                       AND p.content_id = i.item_id
+                    """
+                )
+            else:
+                conn.execute(
+                    "CREATE TEMP VIEW effective_catalog_item AS SELECT * FROM catalog_item"
+                )
+        except Exception as exc:
+            error_logger.warning(f"创建有效进度视图失败，将使用原始索引: {exc}")
+            try:
+                conn.execute(
+                    "CREATE TEMP VIEW effective_catalog_item AS SELECT * FROM catalog_item"
+                )
+            except Exception:
+                return False
+        return attached
+
+    @staticmethod
+    def _apply_payload_progress(payload: Dict[str, Any], current_unit: Any, last_access_time: Any) -> None:
+        page = normalize_page(current_unit, 1)
+        read_time = "" if last_access_time is None else str(last_access_time)
+        payload["current_page"] = page
+        payload["current_unit"] = page
+        payload["last_read_time"] = read_time
+        payload["last_access_time"] = read_time
+
     def status(self) -> Dict[str, Any]:
         path = get_catalog_index_path()
         with catalog_index_connection() as conn:
@@ -100,6 +171,7 @@ class CatalogIndex:
         try:
             with catalog_index_connection() as conn:
                 self._ensure_index_fresh(conn)
+                self._install_effective_view(conn)
 
                 rows = conn.execute(
                     """
@@ -111,7 +183,7 @@ class CatalogIndex:
                         i.current_unit,
                         i.total_units,
                         GROUP_CONCAT(ct.tag_id) AS tag_ids
-                    FROM catalog_item i
+                    FROM effective_catalog_item i
                     LEFT JOIN catalog_tag ct ON ct.item_key = i.item_key
                     WHERE i.media_type = ?
                       AND i.source = ?
@@ -233,11 +305,12 @@ class CatalogIndex:
         try:
             with catalog_index_connection() as conn:
                 self._ensure_index_fresh(conn)
+                self._install_effective_view(conn)
                 rows = conn.execute(
                     """
-                    SELECT i.media_type, i.source, i.payload_json
+                    SELECT i.media_type, i.source, i.payload_json, i.current_unit, i.last_access_time
                     FROM catalog_list cl
-                    JOIN catalog_item i ON i.item_key = cl.item_key
+                    JOIN effective_catalog_item i ON i.item_key = cl.item_key
                     WHERE cl.list_id = ?
                       AND i.is_deleted = 0
                     ORDER BY
@@ -258,9 +331,12 @@ class CatalogIndex:
                 continue
             if not isinstance(payload, dict):
                 continue
+            media_type = str(row["media_type"] or "").strip().lower()
+            if media_type == "comic":
+                self._apply_payload_progress(payload, row["current_unit"], row["last_access_time"])
             members.append(
                 {
-                    "media_type": str(row["media_type"] or "").strip().lower(),
+                    "media_type": media_type,
                     "source": str(row["source"] or "").strip().lower(),
                     "payload": payload,
                 }
@@ -382,6 +458,7 @@ class CatalogIndex:
 
         with catalog_index_connection() as conn:
             rebuilt = self._ensure_index_fresh(conn)
+            self._install_effective_view(conn)
 
             search_available = self.search_enabled() and catalog_search_available(conn)
             where, params, search_index = self._build_where(
@@ -402,12 +479,12 @@ class CatalogIndex:
                 from application.media_rules import MediaRules
                 where += " AND " + MediaRules(rules, media_type, source).sql(conn, params)
             if ids_only:
-                rows = conn.execute(f"SELECT i.item_id FROM catalog_item i WHERE {where}", params)
+                rows = conn.execute(f"SELECT i.item_id FROM effective_catalog_item i WHERE {where}", params)
                 items = [{"id": row["item_id"]} for row in rows]
                 return CatalogQueryResult(items=items, total=len(items), page=1, page_size=len(items),
                                           total_pages=1, available_authors=[], rebuilt=rebuilt,
                                           elapsed_ms=(time.perf_counter() - started) * 1000, search_index=search_index)
-            total = int(conn.execute(f"SELECT COUNT(*) FROM catalog_item i WHERE {where}", params).fetchone()[0])
+            total = int(conn.execute(f"SELECT COUNT(*) FROM effective_catalog_item i WHERE {where}", params).fetchone()[0])
             if paginated:
                 total_pages = max(1, math.ceil(total / normalized_page_size))
                 current_page = min(normalized_page, total_pages)
@@ -419,8 +496,8 @@ class CatalogIndex:
             order_by = self._build_order_by(sort_type, sort_order)
 
             sql = f"""
-                SELECT payload_json
-                FROM catalog_item i
+                SELECT payload_json, current_unit, last_access_time
+                FROM effective_catalog_item i
                 WHERE {where}
                 ORDER BY {order_by}
                 """
@@ -429,7 +506,13 @@ class CatalogIndex:
                 sql += " LIMIT ? OFFSET ?"
                 item_params.extend([normalized_page_size, offset])
             item_rows = conn.execute(sql, item_params).fetchall()
-            items = [json.loads(row["payload_json"]) for row in item_rows]
+            items = []
+            normalized_media_type = str(media_type or "").strip().lower()
+            for row in item_rows:
+                payload = json.loads(row["payload_json"])
+                if isinstance(payload, dict) and normalized_media_type == "comic":
+                    self._apply_payload_progress(payload, row["current_unit"], row["last_access_time"])
+                items.append(payload)
             available_authors = self._load_available_authors(conn, where, params) if include_available_authors else []
 
         elapsed_ms = (time.perf_counter() - started) * 1000
@@ -600,7 +683,7 @@ class CatalogIndex:
             f"""
             SELECT DISTINCT ca.name
             FROM catalog_author ca
-            JOIN catalog_item i ON i.item_key = ca.item_key
+            JOIN effective_catalog_item i ON i.item_key = ca.item_key
             WHERE {where} AND ca.name <> ''
             ORDER BY ca.name ASC
             """,

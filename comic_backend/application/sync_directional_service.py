@@ -47,6 +47,10 @@ from core.enums import ContentType
 from core.storage_layout import SPACE_MODE_NORMAL, SPACE_MODE_PRIVATE, get_current_space_mode, set_current_space_mode
 from infrastructure.logger import app_logger
 from infrastructure.persistence.repositories import JsonDocumentRepository
+from infrastructure.persistence.reading_progress import (
+    apply_effective_progress,
+    degraded_reason,
+)
 from application.tag_content_type_guard import filter_tag_ids_by_type_lookup, normalize_tag_content_type
 
 
@@ -2923,7 +2927,20 @@ class DirectionalSyncService:
         payload = data.get(cfg["root_key"])
         if cfg.get("kind") == "dict":
             return payload if isinstance(payload, dict) else {}
-        return payload if isinstance(payload, list) else []
+        if not isinstance(payload, list):
+            return []
+        file_name = os.path.basename(os.fspath(cfg["file"])).lower()
+        if file_name == "comics_database.json":
+            apply_effective_progress(payload, "local")
+            reason = degraded_reason()
+            if reason:
+                raise RuntimeError(f"阅读进度暂不可用，已停止导出: {reason}")
+        elif file_name == "recommendations_database.json":
+            apply_effective_progress(payload, "preview")
+            reason = degraded_reason()
+            if reason:
+                raise RuntimeError(f"阅读进度暂不可用，已停止导出: {reason}")
+        return payload
 
     def _peer_or_raise(self, peer_id: str) -> Dict[str, Any]:
         peer = self._load_store().get("peers", {}).get(peer_id)

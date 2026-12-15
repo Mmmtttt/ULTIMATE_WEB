@@ -120,6 +120,15 @@ class ComicAppService:
         return {str(item_id): rank for rank, item_id in enumerate(item_ids)}
 
     @staticmethod
+    def _is_progress_degraded() -> bool:
+        try:
+            from infrastructure.persistence.reading_progress import degraded_reason
+
+            return degraded_reason() is not None
+        except Exception:
+            return False
+
+    @staticmethod
     def _apply_persisted_fields(target: Any, updates: Dict[str, Any]) -> bool:
         changed = False
         for key, value in (updates or {}).items():
@@ -310,6 +319,7 @@ class ComicAppService:
                         f"通过 SQLite 索引获取漫画分页列表成功，页 {indexed_payload['page']}/"
                         f"{indexed_payload['total_pages']}，总计 {indexed_payload['total']} 个漫画"
                     )
+                    indexed_payload["progress_degraded"] = self._is_progress_degraded()
                     warm_cover_thumbnails_for_items(indexed_payload.get("items", []))
                     return ServiceResult.ok(indexed_payload)
 
@@ -361,6 +371,7 @@ class ComicAppService:
                 app_logger.info(
                     f"获取漫画分页列表成功，页 {payload['page']}/{payload['total_pages']}，总计 {payload['total']} 个漫画"
                 )
+                payload["progress_degraded"] = self._is_progress_degraded()
                 warm_cover_thumbnails_for_items(payload.get("items", []))
                 return ServiceResult.ok(payload)
 
@@ -429,6 +440,7 @@ class ComicAppService:
             detail["storage_path_kind"] = storage_path_kind or str(detail.get("storage_path_kind", "")).strip()
             if include_chapters:
                 detail["chapters"] = self._resolve_comic_chapters(comic)
+            detail["progress_degraded"] = self._is_progress_degraded()
             
             app_logger.info(f"获取漫画详情成功: {comic_id}")
             return ServiceResult.ok(detail)
@@ -456,18 +468,18 @@ class ComicAppService:
     
     def update_progress(self, comic_id: str, current_page: int) -> ServiceResult:
         try:
-            comic = self._comic_repo.get_by_id(comic_id)
-            if not comic:
-                return ServiceResult.error("漫画不存在")
-            
-            if not comic.update_progress(current_page):
-                return ServiceResult.error("页码超出范围")
-            
-            if not self._comic_repo.save(comic):
-                return ServiceResult.error("保存进度失败")
-            
-            app_logger.info(f"保存阅读进度成功: {comic_id}, 页码: {current_page}")
-            return ServiceResult.ok({"comic_id": comic_id, "current_page": current_page}, "进度保存成功")
+            from application.reading_progress_service import update_comic_progress
+
+            outcome = update_comic_progress("local", comic_id, current_page)
+            if not outcome.ok:
+                return ServiceResult.error(outcome.message or "保存进度失败")
+            app_logger.info(
+                f"保存阅读进度成功: {comic_id}, 页码: {outcome.current_page}, 变更: {outcome.changed}"
+            )
+            return ServiceResult.ok(
+                {"comic_id": comic_id, "current_page": outcome.current_page},
+                "进度保存成功",
+            )
         except Exception as e:
             error_logger.error(f"保存阅读进度失败: {e}")
             return ServiceResult.error("保存进度失败")
@@ -2292,6 +2304,20 @@ class ComicAppService:
                 "re_downloaded_comics": 0
             }
 
+            pending_page_clamps = []
+            progress_store = None
+            try:
+                from infrastructure.persistence.progress_maintenance import (
+                    discard_records,
+                    finalize_clamp_record,
+                    record_clamp_pending,
+                )
+                from infrastructure.persistence.reading_progress import get_default_progress_store
+
+                progress_store = get_default_progress_store()
+            except Exception as progress_import_error:
+                error_logger.warning(f"初始化进度修正依赖失败: {progress_import_error}")
+
             for comic in home_comics:
                 comic_id = comic.get("id", "")
                 try:
@@ -2326,6 +2352,23 @@ class ComicAppService:
                         if corrected_current != db_current_page:
                             comic["current_page"] = corrected_current
                             home_stats["corrected_current_pages"] += 1
+                        if progress_store is not None:
+                            try:
+                                progress = progress_store.get_progress("local", comic_id)
+                                record_id = record_clamp_pending(
+                                    "local",
+                                    comic_id,
+                                    progress,
+                                    local_page_count,
+                                )
+                                if record_id:
+                                    pending_page_clamps.append(
+                                        (comic_id, int(local_page_count), record_id)
+                                    )
+                            except Exception as progress_error:
+                                error_logger.warning(
+                                    f"记录进度页码修正失败: comic_id={comic_id}, {progress_error}"
+                                )
                     else:
                         # Do not overwrite total_page to 0 when local files are not found.
                         home_stats["skipped_empty_local_pages"] += 1
@@ -2334,7 +2377,27 @@ class ComicAppService:
                     error_logger.error(f"Organize home comic failed: {comic_id}, {item_error}")
 
             if not self._comic_document_repo.write_items(home_comics):
+                try:
+                    discard_records([record_id for _cid, _total, record_id in pending_page_clamps])
+                except Exception:
+                    pass
                 return ServiceResult.error("Failed to write home database")
+
+            for clamp_comic_id, clamp_total, record_id in pending_page_clamps:
+                try:
+                    if progress_store is not None:
+                        progress_store.clamp_progress("local", clamp_comic_id, clamp_total)
+                except Exception as progress_error:
+                    error_logger.warning(
+                        f"修正漫画进度页码失败: comic_id={clamp_comic_id}, {progress_error}"
+                    )
+                else:
+                    try:
+                        finalize_clamp_record(record_id)
+                    except Exception as progress_error:
+                        error_logger.warning(
+                            f"清理进度修正记录失败: comic_id={clamp_comic_id}, {progress_error}"
+                        )
 
             # Recommendation DB (cover repair only)
             rec_comics = self._recommendation_document_repo.read_items()

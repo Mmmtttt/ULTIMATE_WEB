@@ -59,10 +59,20 @@ class JsonStorage:
         """获取当前空间模式下的实际 JSON 文件路径"""
         return os.path.join(get_meta_dir(), self._file_name)
 
+    @classmethod
+    def lock_for_path(cls, path: str) -> threading.RLock:
+        """Return the lock guarding one concrete JSON file path.
+
+        Backup managers capture absolute paths before background timers start;
+        this classmethod lets them coordinate with foreground writers by path
+        instead of resolving the thread-local space again.
+        """
+        normalized = os.path.normcase(os.path.abspath(str(path)))
+        return cls._locks.setdefault(normalized, threading.RLock())
+
     def _get_lock(self) -> threading.RLock:
         """获取当前空间对应文件的锁"""
-        actual_path = self._get_json_file()
-        return self._locks.setdefault(actual_path, threading.RLock())
+        return self.lock_for_path(self._get_json_file())
 
     @property
     def json_file(self) -> str:
@@ -179,6 +189,12 @@ class JsonStorage:
                     time.sleep(0.05 * (attempt + 1))
             if last_error is not None:
                 raise last_error
+            try:
+                from infrastructure.backup_manager import mark_backup_source_changed
+
+                mark_backup_source_changed(json_file)
+            except Exception:
+                pass
             app_logger.info(f"JSON 文件写入成功: {json_file}")
             return True
         except Exception:

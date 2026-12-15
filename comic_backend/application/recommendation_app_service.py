@@ -72,6 +72,15 @@ class RecommendationAppService:
         self._catalog_query_service = CatalogQueryService()
 
     @staticmethod
+    def _is_progress_degraded() -> bool:
+        try:
+            from infrastructure.persistence.reading_progress import degraded_reason
+
+            return degraded_reason() is not None
+        except Exception:
+            return False
+
+    @staticmethod
     def _recommendation_to_summary_dict(recommendation: Recommendation, tag_map: Dict[str, str]) -> Dict[str, Any]:
         payload = recommendation.to_dict() if hasattr(recommendation, "to_dict") else {}
         payload.update(RecommendationAppService._storage_fields_from_item(recommendation))
@@ -266,6 +275,7 @@ class RecommendationAppService:
                         f"通过 SQLite 索引获取推荐漫画分页列表成功，页 {indexed_payload['page']}/"
                         f"{indexed_payload['total_pages']}，总计 {indexed_payload['total']} 个"
                     )
+                    indexed_payload["progress_degraded"] = self._is_progress_degraded()
                     warm_cover_thumbnails_for_items(indexed_payload.get("items", []))
                     return ServiceResult.ok(indexed_payload)
 
@@ -307,6 +317,7 @@ class RecommendationAppService:
                 app_logger.info(
                     f"获取推荐分页列表成功，页 {payload['page']}/{payload['total_pages']}，总计 {payload['total']} 个"
                 )
+                payload["progress_degraded"] = self._is_progress_degraded()
                 warm_cover_thumbnails_for_items(payload.get("items", []))
                 return ServiceResult.ok(payload)
 
@@ -402,6 +413,7 @@ class RecommendationAppService:
             detail["is_cached"] = is_cached
             detail["is_favorited"] = is_favorited
             detail["source"] = "preview"
+            detail["progress_degraded"] = self._is_progress_degraded()
 
             app_logger.info(f"获取推荐详情成功: {recommendation_id}, 平台: {platform_key}, 缓存状态: {is_cached}")
             return ServiceResult.ok(detail)
@@ -412,28 +424,18 @@ class RecommendationAppService:
     def update_progress(self, recommendation_id: str, current_page: int) -> ServiceResult:
         """更新阅读进度"""
         try:
-            recommendation = self._recommendation_repo.get_by_id(recommendation_id)
-            if not recommendation:
-                return ServiceResult.error("推荐漫画不存在")
+            from application.reading_progress_service import update_comic_progress
 
-            total_page = normalize_total_page(recommendation.total_page)
-            if total_page != recommendation.total_page:
-                recommendation.total_page = total_page
-
-            if total_page <= 0:
-                return ServiceResult.error("页数信息无效，请先下载缓存后重试")
-
-            if not (1 <= current_page <= total_page):
-                return ServiceResult.error(f"页码超出范围: 1-{total_page}")
-
-            recommendation.current_page = current_page
-            recommendation.last_read_time = get_current_time()
-
-            if self._recommendation_repo.save(recommendation):
-                app_logger.info(f"更新阅读进度成功: {recommendation_id}, 第{current_page}页")
-                return ServiceResult.ok({"current_page": current_page})
-            else:
-                return ServiceResult.error("保存失败")
+            outcome = update_comic_progress("preview", recommendation_id, current_page)
+            if not outcome.ok:
+                message = outcome.message or "更新阅读进度失败"
+                if message == "保存进度失败":
+                    message = "保存失败"
+                return ServiceResult.error(message)
+            app_logger.info(
+                f"更新阅读进度成功: {recommendation_id}, 第{outcome.current_page}页, 变更: {outcome.changed}"
+            )
+            return ServiceResult.ok({"current_page": outcome.current_page})
         except Exception as e:
             error_logger.error(f"更新阅读进度失败: {e}")
             return ServiceResult.error("更新阅读进度失败")
@@ -982,6 +984,20 @@ class RecommendationAppService:
                             "reason": "save_local_failed"
                         })
                         continue
+
+                    try:
+                        from infrastructure.persistence.reading_progress import get_default_progress_store
+
+                        get_default_progress_store().update_progress(
+                            "local",
+                            recommendation_id,
+                            current_page,
+                            last_read_time,
+                        )
+                    except Exception as progress_error:
+                        error_logger.warning(
+                            f"导入本地时复制阅读进度失败: {recommendation_id}, {progress_error}"
+                        )
 
                     imported_count += 1
                     imported_ids.append(recommendation_id)

@@ -1,4 +1,5 @@
 """Metadata snapshots and explicitly requested, read-only library diagnostics."""
+import copy
 import json
 import os
 import re
@@ -16,7 +17,9 @@ from core import storage_layout as layout
 from core.host_platform_fallback import infer_existing_host_comic_dir
 from infrastructure.logger import error_logger
 from infrastructure.persistence.catalog_index import CatalogIndex
+from infrastructure.persistence.catalog_index.page_count import invalidate_page_count_cache
 from infrastructure.persistence.json_storage import JsonStorage
+from infrastructure.persistence.reading_progress import get_default_progress_store
 
 ROOTS = {name: name for name in (*DATASETS.values(), "tags", "lists", "authors", "actors")}
 ROOTS.update(reading_history="history", history_positions="items", smart_lists="items")
@@ -68,6 +71,57 @@ def _catalog():
         yield stores, docs
 
 
+_PROGRESS_DOCUMENTS = (
+    ("comics_database.json", "comics", "local"),
+    ("recommendations_database.json", "recommendations", "preview"),
+)
+
+
+def _merge_documents_with_progress(docs, progress_snapshots):
+    """Return a deep copy with effective progress written into comic documents.
+
+    Snapshots keep the original ZIP file set; progress is carried by merged
+    copies of the two comic JSON documents.  The raw documents stay untouched.
+    """
+    merged = copy.deepcopy(docs)
+    for file_name, data_key, source in _PROGRESS_DOCUMENTS:
+        document = merged.get(file_name)
+        if not isinstance(document, dict):
+            continue
+        rows = (((progress_snapshots or {}).get(source) or {}).get("rows")) or []
+        progress_by_id = {
+            str(row.get("id") or ""): row
+            for row in rows
+            if isinstance(row, dict)
+        }
+        items = document.get(data_key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            progress = progress_by_id.get(str(item.get("id") or ""))
+            if not progress:
+                continue
+            page = int(progress.get("current_page", 1))
+            read_time = str(progress.get("last_read_time") or "")
+            item["current_page"] = page
+            item["current_unit"] = page
+            item["last_read_time"] = read_time
+            item["last_access_time"] = read_time
+    return merged
+
+
+@contextmanager
+def _catalog_with_progress():
+    # Hold JSON locks while reading progress so a page-turn commit cannot slip
+    # between the two halves of the snapshot.
+    with _catalog() as (stores, raw_docs):
+        progress_snapshots = get_default_progress_store().snapshot_sources()
+        merged_docs = _merge_documents_with_progress(raw_docs, progress_snapshots)
+        yield stores, raw_docs, progress_snapshots, merged_docs
+
+
 def _write_snapshot(docs, reason):
     folder = _folder()
     folder.mkdir(parents=True, exist_ok=True)
@@ -91,7 +145,7 @@ def _write_snapshot(docs, reason):
 
 def _read_catalog():
     # Release file locks before compressing a manual snapshot.
-    with _catalog() as (_, docs):
+    with _catalog_with_progress() as (_, _raw_docs, _progress_snapshots, docs):
         return docs
 
 
@@ -125,24 +179,52 @@ def restore_snapshot(key):
         with zipfile.ZipFile(snapshot_path(key)) as archive:
             _manifest(archive, key)
             incoming = {name: _validate(name, json.loads(archive.read(name))) for name in FILES}
-        with _catalog() as (stores, before):
-            safety = _write_snapshot(before, "before_restore")
+        with _catalog_with_progress() as (stores, raw_before, progress_before, merged_before):
+            safety = _write_snapshot(merged_before, "before_restore")
+            progress_store = get_default_progress_store()
             changed = []
+            changed_sources = []
             try:
                 for name, doc in incoming.items():
-                    if doc != before[name]:
-                        if not stores[name]._write_unlocked(doc):
-                            raise OSError("写入失败")
-                        changed.append(name)
+                    source_for_file = next(
+                        (source for file_name, _root, source in _PROGRESS_DOCUMENTS if file_name == name),
+                        None,
+                    )
+                    if source_for_file is not None:
+                        needs_write = doc != raw_before[name] or doc != merged_before[name]
+                    else:
+                        needs_write = doc != raw_before[name]
+                    if not needs_write:
+                        continue
+                    if not stores[name]._write_unlocked(doc):
+                        raise OSError("写入失败")
+                    changed.append(name)
+                    if source_for_file is not None:
+                        before_rows = (((progress_before or {}).get(source_for_file) or {}).get("rows")) or []
+                        if before_rows:
+                            progress_store.replace_source(source_for_file, [])
+                            changed_sources.append((source_for_file, before_rows))
                 if CatalogIndex.enabled():
                     CatalogIndex().rebuild()
             except Exception:
+                for source, before_rows in reversed(changed_sources):
+                    try:
+                        progress_store.replace_source(source, before_rows)
+                    except Exception:
+                        error_logger.exception("回滚进度失败，请使用恢复前备份 %s", safety["id"])
                 for name in reversed(changed):
                     try:
-                        stores[name]._write_unlocked(before[name])
+                        stores[name]._write_unlocked(raw_before[name])
                     except Exception:
                         error_logger.exception("回滚失败，请使用恢复前备份 %s", safety["id"])
                 raise
+        invalidate_page_count_cache()
+        try:
+            from infrastructure.persistence.progress_maintenance import reconcile_progress_maintenance
+
+            reconcile_progress_maintenance()
+        except Exception as exc:
+            error_logger.warning(f"恢复后处理进度维护记录失败: {exc}")
         _SCANS.pop(layout.get_meta_dir(), None)
         return safety
 

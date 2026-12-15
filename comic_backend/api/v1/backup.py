@@ -139,7 +139,7 @@ def trigger_backup():
         targets = list(TARGET_TO_FILE.keys()) if target == 'all' else [target]
         for t in targets:
             manager = backup_factory.get_manager(TARGET_TO_FILE[t])
-            manager.perform_backup()
+            manager.perform_backup(force=True)
             results[t] = manager.get_backup_info()
         
         return success_response(results)

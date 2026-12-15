@@ -7,7 +7,12 @@ from pathlib import Path
 import pytest
 import requests
 
-from tests.shared.runtime_data import find_by_id, load_json, save_json
+from tests.shared.runtime_data import (
+    find_by_id,
+    load_json,
+    read_reading_progress,
+    save_json,
+)
 
 
 PNG_1X1 = base64.b64decode(
@@ -145,23 +150,28 @@ def test_recommendation_reader_cache_status_and_image_contract(integration_runti
 def test_recommendation_reader_progress_persistence_and_validation(integration_runtime):
     """
     用例描述:
-    - 用例目的: 看护预览阅读页进度保存契约，确保合法页码落盘、非法页码被拒绝且不污染数据。
+    - 用例目的: 看护预览阅读页进度保存契约，确保合法页码只写入进度库、非法页码不污染数据。
     - 测试步骤:
-      1. 构造 total_page=4 的推荐漫画条目。
+      1. 构造 total_page=4 的推荐漫画条目，并记录主 JSON 状态。
       2. 调用 PUT /api/v1/recommendation/progress 保存 current_page=3。
-      3. 校验接口返回与 recommendations_database.json 落盘结果一致。
-      4. 再调用非法页码 current_page=9，校验业务错误码与文件不变。
+      3. 校验接口返回、主 JSON 未变化与独立进度库记录。
+      4. 再调用非法页码 current_page=9，校验业务错误码与进度记录不变。
     - 预期结果:
-      1. 合法写入返回 code=200，文件 current_page 更新为 3。
-      2. 非法写入返回业务 code=400，文件 current_page 仍保持 3。
+      1. 合法写入返回 code=200，进度库 current_page 为 3。
+      2. 主 JSON 未被重写。
+      3. 非法写入返回业务 code=400，进度库仍为 3。
     - 历史变更:
       - 2026-03-24: 初始创建，补齐预览阅读进度保存与边界校验门禁。
+      - 2026-12-16: 进度迁移到 reading_progress.db，断言主库零写入。
     """
     base_url = integration_runtime["base_url"]
     meta_dir: Path = integration_runtime["meta_dir"]
     recommendation_id = "CA920102"
+    rec_path = meta_dir / "recommendations_database.json"
 
     _upsert_recommendation(meta_dir, recommendation_id, total_page=4, current_page=1)
+    before_bytes = rec_path.read_bytes()
+    before_mtime_ns = rec_path.stat().st_mtime_ns
 
     valid_response = requests.put(
         f"{base_url}/api/v1/recommendation/progress",
@@ -173,10 +183,11 @@ def test_recommendation_reader_progress_persistence_and_validation(integration_r
     assert valid_payload["code"] == 200
     assert valid_payload["data"]["current_page"] == 3
 
-    recommendations_payload = load_json(meta_dir / "recommendations_database.json")
-    target_after_valid = find_by_id(recommendations_payload.get("recommendations", []), recommendation_id)
-    assert target_after_valid is not None
-    assert target_after_valid["current_page"] == 3
+    assert rec_path.read_bytes() == before_bytes
+    assert rec_path.stat().st_mtime_ns == before_mtime_ns
+    stored = read_reading_progress(meta_dir, "preview", recommendation_id)
+    assert stored is not None
+    assert stored["current_page"] == 3
 
     invalid_response = requests.put(
         f"{base_url}/api/v1/recommendation/progress",
@@ -187,11 +198,8 @@ def test_recommendation_reader_progress_persistence_and_validation(integration_r
     invalid_payload = invalid_response.json()
     assert invalid_payload["code"] == 400
 
-    recommendations_after_invalid = load_json(meta_dir / "recommendations_database.json")
-    target_after_invalid = find_by_id(
-        recommendations_after_invalid.get("recommendations", []),
-        recommendation_id,
-    )
-    assert target_after_invalid is not None
-    assert target_after_invalid["current_page"] == 3
+    assert rec_path.read_bytes() == before_bytes
+    stored_after_invalid = read_reading_progress(meta_dir, "preview", recommendation_id)
+    assert stored_after_invalid is not None
+    assert stored_after_invalid["current_page"] == 3
 

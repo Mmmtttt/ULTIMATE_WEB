@@ -1410,7 +1410,12 @@ class TaskManager:
                 app_logger.info(f"清除旧漫画的'{self.COMIC_RECENT_IMPORT_TAG_NAME}'标签")
         
         # 添加新漫画并设置最近导入tag
+        from infrastructure.persistence.progress_maintenance import finalize_pending_delete_for_id
+
+        progress_source = "local" if target == "home" else "preview"
         for comic in actual_new_comics:
+            if not finalize_pending_delete_for_id(progress_source, str(comic.get("id") or "")):
+                raise RuntimeError("清理待删除阅读进度失败，已阻止重新创建同 ID 内容")
             comic['total_page'] = normalize_total_page(comic.get('total_page', 0))
             if recent_import_tag_id and recent_import_tag_id not in comic.get('tag_ids', []):
                 comic.setdefault('tag_ids', []).append(recent_import_tag_id)
