@@ -235,7 +235,7 @@ class VisionMetadataService:
 
     def status(self) -> Dict[str, Any]:
         config = self.get_config()
-        drafts = self.list_drafts()
+        drafts = self._read_drafts()
         context = self.load_context_text(config)
         return {
             "supported": self.platform_supported(),
@@ -279,14 +279,85 @@ class VisionMetadataService:
         with open(path, "w", encoding="utf-8") as fp:
             json.dump(drafts, fp, ensure_ascii=False, indent=2)
 
-    def list_drafts(self) -> List[Dict[str, Any]]:
+    def _tag_map(self) -> Dict[str, Any]:
+        try:
+            tags = self._tag_repo.get_all(ContentType.COMIC) or []
+        except Exception as exc:
+            error_logger.warning(f"读取漫画标签词表失败: {exc}")
+            tags = []
+        return {str(getattr(tag, "id", "")): tag for tag in tags if getattr(tag, "id", "")}
+
+    def _existing_tag_payloads(self, comic: Any, tag_map: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        tag_map = tag_map if tag_map is not None else self._tag_map()
+        payloads: List[Dict[str, Any]] = []
+        for tag_id in getattr(comic, "tag_ids", []) or []:
+            tag = tag_map.get(str(tag_id))
+            if tag is None:
+                continue
+            payloads.append({
+                "id": str(getattr(tag, "id", "") or ""),
+                "name": str(getattr(tag, "name", "") or ""),
+                "kind": str(getattr(tag, "kind", "") or ""),
+            })
+        return payloads
+
+    def _enrich_draft(self, draft: Dict[str, Any], comic: Any, tag_map: Dict[str, Any]) -> Dict[str, Any]:
+        payload = dict(draft or {})
+        payload["existing_tags"] = self._existing_tag_payloads(comic, tag_map) if comic is not None else []
+        payload["comic_exists"] = comic is not None
+        if comic is not None:
+            payload["current_title"] = str(getattr(comic, "title", "") or payload.get("current_title") or "")
+            payload["existing_vibe"] = str(getattr(comic, "vibe", "") or "")
+            payload["existing_catalog"] = str(getattr(comic, "catalog", "") or "")
+        return payload
+
+    def _load_draft_comics(self, comic_ids: Sequence[str]) -> Dict[str, Any]:
+        ids = [str(item) for item in comic_ids if str(item or "").strip()]
+        if not ids:
+            return {}
+        comics: Dict[str, Any] = {}
+        if hasattr(self._comic_repo, "get_many_by_ids"):
+            try:
+                for comic in self._comic_repo.get_many_by_ids(ids) or []:
+                    comic_id = str(getattr(comic, "id", "") or "")
+                    if comic_id:
+                        comics[comic_id] = comic
+            except Exception as exc:
+                error_logger.warning(f"批量读取识图草稿对应漫画失败: {exc}")
+        for comic_id in ids:
+            if comic_id in comics:
+                continue
+            try:
+                comic = self._comic_repo.get_by_id(comic_id)
+            except Exception:
+                comic = None
+            if comic is not None:
+                comics[comic_id] = comic
+        return comics
+
+    def list_drafts(self, *, enrich: bool = False) -> List[Dict[str, Any]]:
         drafts = self._read_drafts()
         items = list(drafts.values())
         items.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
-        return items
+        if not enrich or not items:
+            return items
+        comics = self._load_draft_comics([str(item.get("comic_id") or "") for item in items])
+        tag_map = self._tag_map()
+        return [
+            self._enrich_draft(item, comics.get(str(item.get("comic_id") or "")), tag_map)
+            for item in items
+        ]
 
-    def get_draft(self, comic_id: str) -> Optional[Dict[str, Any]]:
-        return self._read_drafts().get(str(comic_id))
+    def get_draft(self, comic_id: str, *, enrich: bool = False) -> Optional[Dict[str, Any]]:
+        draft = self._read_drafts().get(str(comic_id))
+        if draft is None or not enrich:
+            return draft
+        comic = None
+        try:
+            comic = self._comic_repo.get_by_id(str(comic_id))
+        except Exception:
+            comic = None
+        return self._enrich_draft(draft, comic, self._tag_map())
 
     def delete_draft(self, comic_id: str) -> bool:
         drafts = self._read_drafts()
@@ -368,8 +439,16 @@ class VisionMetadataService:
 
         state = {"running": True, "started_at": time.time(), "error": "", "pages": []}
         self._running[comic_id] = state
+        space_mode = self._current_space_mode()
 
         def _worker() -> None:
+            if space_mode is not None:
+                try:
+                    from core.storage_layout import set_current_space_mode
+
+                    set_current_space_mode(space_mode)
+                except Exception:
+                    pass
             try:
                 draft = self._build_draft(comic_id, config, state)
                 drafts = self._read_drafts()
@@ -615,23 +694,36 @@ class VisionMetadataService:
 
         source = draft.get("draft") or {}
         accept = accept or {}
-        updates: Dict[str, Any] = {}
-        if accept.get("vibe", True):
-            updates["vibe"] = str(accept.get("vibe_text") or source.get("vibe") or "")
-        if accept.get("catalog", True):
-            updates["catalog"] = str(accept.get("catalog_text") or source.get("catalog") or "")
-
-        tag_payloads = accept.get("tags")
-        if tag_payloads is None:
-            tag_payloads = source.get("tags") or []
-
         comic = self._comic_repo.get_by_id(comic_id)
         if comic is None:
             raise ValueError("漫画不存在")
 
+        updates: Dict[str, Any] = {}
+        if accept.get("vibe", True):
+            if "vibe_text" in accept:
+                updates["vibe"] = str(accept.get("vibe_text") or "")
+            else:
+                updates["vibe"] = str(source.get("vibe") or "")
+        if accept.get("catalog", True):
+            if "catalog_text" in accept:
+                updates["catalog"] = str(accept.get("catalog_text") or "")
+            else:
+                updates["catalog"] = str(source.get("catalog") or "")
+
+        replace_tags = bool(accept.get("replace_tags", False))
+        tag_payloads = accept.get("tags")
+        if tag_payloads is None:
+            if replace_tags:
+                # 新界面未传 tags 时不要静默清空；按“当前标签 + AI 标签”处理。
+                tag_payloads = self._existing_tag_payloads(comic) + list(source.get("tags") or [])
+            else:
+                tag_payloads = source.get("tags") or []
+
         comic.update_meta(updates)
         tag_ids = self._resolve_tag_ids(tag_payloads)
-        if tag_ids:
+        if replace_tags:
+            comic.tag_ids = list(tag_ids)
+        elif tag_ids:
             comic.add_tags(tag_ids)
         if not self._comic_repo.save(comic):
             raise ValueError("保存漫画失败")
@@ -639,7 +731,7 @@ class VisionMetadataService:
         self.delete_draft(comic_id)
         app_logger.info(
             f"识图补全已写回: {comic_id}（梗概 {'有' if updates.get('vibe') else '无'} / "
-            f"速览 {'有' if updates.get('catalog') else '无'} / 新增标签 {len(tag_ids)}）"
+            f"速览 {'有' if updates.get('catalog') else '无'} / 标签 {len(tag_ids)}）"
         )
         return {
             "comic_id": comic_id,
@@ -647,21 +739,76 @@ class VisionMetadataService:
             "catalog": updates.get("catalog", ""),
             "tag_ids": tag_ids,
             "applied_tags": len(tag_ids),
+            "replace_tags": replace_tags,
         }
 
+    def apply_drafts(self, items: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """批量写回多本漫画；逐项返回结果，避免一本失败拖垮整批。"""
+        if not isinstance(items, (list, tuple)) or not items:
+            raise ValueError("缺少待写回的识别结果")
+        results: List[Dict[str, Any]] = []
+        applied_ids: List[str] = []
+        for raw in items:
+            item = dict(raw or {}) if isinstance(raw, dict) else {}
+            comic_id = str(item.get("comic_id") or "").strip()
+            if not comic_id:
+                results.append({"comic_id": "", "success": False, "error": "缺少 comic_id"})
+                continue
+            accept = item.get("accept")
+            if not isinstance(accept, dict):
+                accept = {key: value for key, value in item.items() if key not in {"comic_id", "accept"}}
+            try:
+                payload = self.apply_draft(comic_id, accept)
+                applied_ids.append(comic_id)
+                results.append({"comic_id": comic_id, "success": True, "data": payload})
+            except Exception as exc:
+                error_logger.warning(f"批量写回识图草稿失败: {comic_id} {exc}")
+                results.append({"comic_id": comic_id, "success": False, "error": str(exc)})
+        app_logger.info(
+            f"批量写回识图草稿完成: 成功 {len(applied_ids)} / 失败 {len(results) - len(applied_ids)}"
+        )
+        return {
+            "applied": len(applied_ids),
+            "failed": len(results) - len(applied_ids),
+            "applied_ids": applied_ids,
+            "results": results,
+        }
+
+    def delete_drafts(self, comic_ids: Sequence[str]) -> Dict[str, Any]:
+        ids = [str(item or "").strip() for item in comic_ids or [] if str(item or "").strip()]
+        if not ids:
+            raise ValueError("缺少要清除的漫画 ID")
+        drafts = self._read_drafts()
+        removed: List[str] = []
+        missing: List[str] = []
+        for comic_id in ids:
+            if comic_id in drafts:
+                drafts.pop(comic_id, None)
+                removed.append(comic_id)
+            else:
+                missing.append(comic_id)
+        if removed:
+            self._write_drafts(drafts)
+        return {"removed": len(removed), "removed_ids": removed, "missing_ids": missing}
+
     def _resolve_tag_ids(self, payloads: Sequence[Any]) -> List[str]:
-        existing = {tag.name.strip().lower(): tag for tag in self._tag_repo.get_all(ContentType.COMIC) or []}
+        tags = self._tag_repo.get_all(ContentType.COMIC) or []
+        by_name = {tag.name.strip().lower(): tag for tag in tags if getattr(tag, "name", "").strip()}
+        by_id = {str(tag.id): tag for tag in tags if getattr(tag, "id", "")}
         resolved: List[str] = []
         for item in payloads or []:
             if isinstance(item, dict):
                 name = str(item.get("name") or "").strip()
                 kind = str(item.get("kind") or "题材").strip() or "题材"
+                requested_id = str(item.get("id") or "").strip()
             else:
-                name, kind = str(item or "").strip(), "题材"
-            if not name:
-                continue
-            tag = existing.get(name.lower())
+                name, kind, requested_id = str(item or "").strip(), "题材", ""
+            tag = by_id.get(requested_id) if requested_id else None
+            if tag is None and name:
+                tag = by_name.get(name.lower())
             if tag is None:
+                if not name:
+                    continue
                 tag = self._tag_repo.create(name, ContentType.COMIC)
                 if tag is None:
                     continue
@@ -671,8 +818,10 @@ class VisionMetadataService:
                         self._tag_repo.save(tag)
                     except Exception:
                         pass
-                existing[name.lower()] = tag
-            if tag.id and tag.id not in resolved:
+                by_name[name.lower()] = tag
+                if getattr(tag, "id", ""):
+                    by_id[str(tag.id)] = tag
+            if tag is not None and tag.id and tag.id not in resolved:
                 resolved.append(tag.id)
         return resolved
 

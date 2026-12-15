@@ -268,23 +268,25 @@
             </div>
           </div>
         </div>
-        <div v-if="visionDrafts.length" class="vision-drafts">
-          <div v-for="draft in visionDrafts" :key="draft.comic_id" class="vision-draft">
-            <div class="vision-draft-head">
-              <strong>{{ draft.current_title || draft.title || draft.comic_id }}</strong>
-              <span class="vision-draft-meta">{{ draft.sampled_count || 0 }} 页 · {{ draft.model }}</span>
-            </div>
-            <p class="vision-draft-text">{{ draft.draft?.vibe || '（没有梗概）' }}</p>
-            <p class="vision-draft-text secondary">{{ draft.draft?.catalog || '（没有速览）' }}</p>
-            <p class="vision-draft-tags">{{ draftTagText(draft) }}</p>
-            <p v-if="draftUsageText(draft)" class="vision-draft-meta">{{ draftUsageText(draft) }}</p>
-            <div class="vision-draft-actions">
-              <van-button size="mini" type="primary" round @click="applyVisionDraft(draft)">写回</van-button>
-              <van-button size="mini" plain round @click="discardVisionDraft(draft)">丢弃</van-button>
-            </div>
+        <div v-if="visionDrafts.length" class="vision-draft-entry">
+          <div class="vision-batch-head">
+            <strong>待确认的识图结果</strong>
+            <span>{{ visionDrafts.length }} 本</span>
+          </div>
+          <p class="vision-provider-note">
+            在独立工作台中逐本编辑梗概、速览和标签，每页展示 20 本，支持批量写回和清除。
+          </p>
+          <div class="inline-actions single">
+            <van-button type="primary" block round @click="openVisionWorkbench">
+              打开识别结果工作台（{{ visionDrafts.length }}）
+            </van-button>
           </div>
         </div>
       </van-cell-group>
+      <VisionDraftWorkbench
+        v-model:show="visionWorkbenchOpen"
+        @changed="handleVisionWorkbenchChanged"
+      />
     </section>
 
     <section class="settings-section settings-section--compact">
@@ -500,6 +502,7 @@
 
 <script setup>
 import LibraryMaintenance from '@/components/LibraryMaintenance.vue'
+import VisionDraftWorkbench from '@/components/vision/VisionDraftWorkbench.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 
@@ -656,6 +659,7 @@ const visionModelHint = ref('')
 const visionMissing = ref([])
 const visionFailures = ref([])
 const visionBatch = ref({ running: false, total: 0, done: 0, failed: 0, current: '', error: '', items: [] })
+const visionWorkbenchOpen = ref(false)
 let visionBatchTimer = null
 
 const visionMissingCount = computed(() => visionMissing.value.length)
@@ -682,14 +686,6 @@ const visionBatchUsage = computed(() => {
   const percent = Math.round((cached / promptTokens) * 100)
   return `输入 ${promptTokens} tokens · 缓存命中 ${percent}%（${cached}）`
 })
-
-function draftUsageText(draft) {
-  const usage = draft?.usage || {}
-  const promptTokens = Number(usage.prompt_tokens || 0)
-  if (!promptTokens) return ''
-  const cached = Number(usage.cached_tokens || 0)
-  return `${promptTokens} tokens · 缓存命中 ${Math.round((cached / promptTokens) * 100)}%`
-}
 
 const visionProvider = computed(() => visionProviders.value.find(item => item.id === visionProviderId.value) || null)
 const visionModelOptions = computed(() => {
@@ -762,9 +758,12 @@ const visionKeyPlaceholder = computed(() => (
   visionStatus.value?.configured ? '已保存；留空表示不修改' : 'sk-...'
 ))
 
-function draftTagText(draft) {
-  const tags = (draft.draft?.tags || []).map(tag => tag.name).filter(Boolean)
-  return tags.length ? tags.join('、') : '（没有标签）'
+function openVisionWorkbench() {
+  visionWorkbenchOpen.value = true
+}
+
+async function handleVisionWorkbenchChanged() {
+  await Promise.all([loadVisionState(), loadVisionMissing(), refreshSemanticStatus()])
 }
 
 async function loadVisionState() {
@@ -964,33 +963,6 @@ async function saveVisionConfig() {
     showFailToast('保存识图配置失败')
   } finally {
     savingVision.value = false
-  }
-}
-
-async function applyVisionDraft(draft) {
-  try {
-    const res = await semanticApi.applyDraft(draft.comic_id)
-    if (res?.code === 200) {
-      showSuccessToast('已写回漫画元数据')
-      await loadVisionState()
-      await refreshSemanticStatus()
-    } else {
-      showFailToast(res?.msg || '写回失败')
-    }
-  } catch {
-    showFailToast('写回失败')
-  }
-}
-
-async function discardVisionDraft(draft) {
-  try {
-    const res = await semanticApi.deleteDraft(draft.comic_id)
-    if (res?.code === 200) {
-      showSuccessToast('草稿已丢弃')
-      await loadVisionState()
-    }
-  } catch {
-    showFailToast('丢弃草稿失败')
   }
 }
 
@@ -1541,6 +1513,10 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 12px;
   padding: 4px 16px 16px;
+}
+
+.vision-draft-entry {
+  padding: 4px 16px 14px;
 }
 
 .vision-batch {

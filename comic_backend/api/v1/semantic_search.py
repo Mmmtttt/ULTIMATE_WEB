@@ -143,7 +143,7 @@ def list_vision_drafts():
         comic_id = str(request.args.get("comic_id", "")).strip()
         if comic_id:
             return success_response({
-                "draft": service.get_draft(comic_id),
+                "draft": service.get_draft(comic_id, enrich=True),
                 "state": service.draft_state(comic_id),
                 "failure": next(
                     (item for item in service.list_failures() if item.get("comic_id") == comic_id),
@@ -151,7 +151,7 @@ def list_vision_drafts():
                 ),
             })
         return success_response({
-            "drafts": service.list_drafts(),
+            "drafts": service.list_drafts(enrich=True),
             "failures": service.list_failures(),
             "status": service.status(),
         })
@@ -256,4 +256,46 @@ def delete_vision_draft(comic_id: str):
         return success_response({"comic_id": comic_id}, "草稿已丢弃")
     except Exception as exc:
         error_logger.error(f"删除识图补全草稿失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+@semantic_search_bp.route("/vision/apply-selected", methods=["POST"])
+def apply_vision_drafts_batch():
+    """批量写回用户选中的识别结果，可携带每本的编辑内容和标签选择。"""
+    try:
+        data = request.json or {}
+        items = data.get("items")
+        if not isinstance(items, list) or not items:
+            return error_response(400, "缺少待写回的识别结果")
+        payload = get_vision_metadata_service().apply_drafts(items)
+        if payload.get("applied"):
+            try:
+                get_semantic_search_service().start_rebuild(build_embeddings=True)
+            except Exception as rebuild_exc:
+                error_logger.warning(f"批量写回后触发语义索引重建失败: {rebuild_exc}")
+        message = f"已写回 {payload.get('applied', 0)} 本"
+        if payload.get("failed"):
+            message += f"，失败 {payload.get('failed', 0)} 本"
+        return success_response(payload, message)
+    except ValueError as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.error(f"批量写回识图草稿失败: {exc}")
+        return error_response(500, "服务器内部错误")
+
+
+@semantic_search_bp.route("/vision/clear-selected", methods=["POST"])
+def clear_vision_drafts_batch():
+    """批量清除用户选中的待确认草稿。"""
+    try:
+        data = request.json or {}
+        comic_ids = data.get("comic_ids")
+        if not isinstance(comic_ids, list) or not comic_ids:
+            return error_response(400, "缺少要清除的漫画 ID")
+        payload = get_vision_metadata_service().delete_drafts(comic_ids)
+        return success_response(payload, f"已清除 {payload.get('removed', 0)} 个草稿")
+    except ValueError as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.error(f"批量清除识图草稿失败: {exc}")
         return error_response(500, "服务器内部错误")

@@ -71,6 +71,14 @@ export const semanticApi = {
     return request.post(`/v1/semantic-search/vision/drafts/${comicId}/apply`, accept)
   },
 
+  applyDraftsBatch(items = []) {
+    return request.post('/v1/semantic-search/vision/apply-selected', { items }, { timeout: 180000 })
+  },
+
+  clearDraftsBatch(comicIds = []) {
+    return request.post('/v1/semantic-search/vision/clear-selected', { comic_ids: comicIds }, { timeout: 60000 })
+  },
+
   deleteDraft(comicId) {
     return request.delete(`/v1/semantic-search/vision/drafts/${comicId}`)
   }

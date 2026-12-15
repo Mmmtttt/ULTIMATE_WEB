@@ -160,6 +160,175 @@ def test_apply_draft_can_skip_fields(draft_service):
     assert comic.catalog == "c"
 
 
+def test_list_drafts_includes_current_comic_tags_for_review(draft_service):
+    service = draft_service
+    comic = service._comic_repo.comic
+    existing = service._tag_repo.create("女仆")
+    existing.kind = "人物"
+    service._tag_repo.save(existing)
+    comic.tag_ids = [existing.id]
+    service._write_drafts({
+        "c1": {
+            "comic_id": "c1",
+            "status": "ready",
+            "draft": {
+                "vibe": "v",
+                "catalog": "c",
+                "tags": [{"name": "女仆", "kind": "人物"}, {"name": "新标签", "kind": "场景"}],
+            },
+        }
+    })
+
+    item = service.list_drafts(enrich=True)[0]
+    assert item["existing_tags"] == [{"id": existing.id, "name": "女仆", "kind": "人物"}]
+    assert item["comic_exists"] is True
+    assert item["current_title"] == "原始书名"
+    assert len(item["draft"]["tags"]) == 2
+
+
+def test_apply_draft_replaces_tags_with_selected_existing_and_ai_tags(draft_service):
+    service = draft_service
+    comic = service._comic_repo.comic
+    old_one = service._tag_repo.create("旧标签一")
+    old_two = service._tag_repo.create("旧标签二")
+    comic.tag_ids = [old_one.id, old_two.id]
+    service._write_drafts({
+        "c1": {
+            "comic_id": "c1",
+            "status": "ready",
+            "draft": {
+                "vibe": "ai vibe",
+                "catalog": "ai catalog",
+                "tags": [{"name": "新标签", "kind": "场景"}, {"name": "未选标签", "kind": "题材"}],
+            },
+        }
+    })
+
+    result = service.apply_draft(
+        "c1",
+        {
+            "vibe_text": "",
+            "catalog_text": "人工编辑的速览",
+            "tags": [{"id": old_one.id}, {"name": "新标签", "kind": "场景"}],
+            "replace_tags": True,
+        },
+    )
+    assert result["vibe"] == ""
+    assert result["catalog"] == "人工编辑的速览"
+    assert result["applied_tags"] == 2
+    assert comic.vibe == ""
+    assert comic.catalog == "人工编辑的速览"
+    names = {tag.name for tag in service._tag_repo.get_all() if tag.id in comic.tag_ids}
+    assert names == {"旧标签一", "新标签"}
+    assert old_two.id not in comic.tag_ids
+    assert service.get_draft("c1") is None
+
+
+def test_apply_draft_without_replace_keeps_existing_tags(draft_service):
+    service = draft_service
+    comic = service._comic_repo.comic
+    existing = service._tag_repo.create("旧标签")
+    comic.tag_ids = [existing.id]
+    service._write_drafts({
+        "c1": {
+            "comic_id": "c1",
+            "status": "ready",
+            "draft": {"vibe": "v", "catalog": "c", "tags": [{"name": "新标签"}]},
+        }
+    })
+
+    service.apply_draft("c1", {})
+    names = {tag.name for tag in service._tag_repo.get_all() if tag.id in comic.tag_ids}
+    assert names == {"旧标签", "新标签"}
+
+
+def test_apply_drafts_batch_and_delete_drafts(draft_service):
+    service = draft_service
+    service._write_drafts({
+        "c1": {"comic_id": "c1", "status": "ready", "draft": {"vibe": "v", "catalog": "c", "tags": []}},
+        "c2": {"comic_id": "c2", "status": "ready", "draft": {"vibe": "v2", "catalog": "c2", "tags": []}},
+    })
+
+    result = service.apply_drafts([
+        {"comic_id": "c1", "accept": {"vibe_text": "manual", "catalog_text": "catalog", "tags": [], "replace_tags": True}},
+        {"comic_id": "missing", "accept": {}},
+    ])
+    assert result["applied"] == 1
+    assert result["failed"] == 1
+    assert result["applied_ids"] == ["c1"]
+    assert service.get_draft("c1") is None
+    assert service.get_draft("c2") is not None
+
+    cleared = service.delete_drafts(["c2", "not-found"])
+    assert cleared["removed"] == 1
+    assert cleared["removed_ids"] == ["c2"]
+    assert cleared["missing_ids"] == ["not-found"]
+    assert service.get_draft("c2") is None
+
+
+def test_vision_batch_routes_forward_selected_items_and_ids(monkeypatch):
+    from flask import Flask
+
+    import api.v1.semantic_search as semantic_api_module
+
+    captured = {}
+
+    class _FakeVisionService:
+        def apply_drafts(self, items):
+            captured["items"] = items
+            return {"applied": 1, "failed": 0, "applied_ids": ["c1"], "results": []}
+
+        def delete_drafts(self, comic_ids):
+            captured["comic_ids"] = comic_ids
+            return {"removed": 1, "removed_ids": ["c1"], "missing_ids": []}
+
+    class _FakeSemanticService:
+        def start_rebuild(self, build_embeddings=True):
+            captured["build_embeddings"] = build_embeddings
+            return {"running": True}
+
+    monkeypatch.setattr(semantic_api_module, "get_vision_metadata_service", lambda: _FakeVisionService())
+    monkeypatch.setattr(semantic_api_module, "get_semantic_search_service", lambda: _FakeSemanticService())
+
+    import werkzeug
+
+    monkeypatch.setattr(werkzeug, "__version__", "test", raising=False)
+
+    app = Flask(__name__)
+    app.register_blueprint(semantic_api_module.semantic_search_bp, url_prefix="/api/v1/semantic-search")
+    client = app.test_client()
+
+    items = [
+        {
+            "comic_id": "c1",
+            "accept": {
+                "vibe_text": "",
+                "catalog_text": "手工速览",
+                "tags": [{"id": "t1", "name": "女仆"}, {"name": "新标签", "kind": "场景"}],
+                "replace_tags": True,
+            },
+        }
+    ]
+    apply_response = client.post(
+        "/api/v1/semantic-search/vision/apply-selected",
+        json={"items": items},
+    )
+    assert apply_response.status_code == 200
+    apply_payload = apply_response.get_json()
+    assert apply_payload["code"] == 200
+    assert captured["items"] == items
+    assert captured["build_embeddings"] is True
+
+    clear_response = client.post(
+        "/api/v1/semantic-search/vision/clear-selected",
+        json={"comic_ids": ["c1"]},
+    )
+    assert clear_response.status_code == 200
+    clear_payload = clear_response.get_json()
+    assert clear_payload["code"] == 200
+    assert captured["comic_ids"] == ["c1"]
+
+
 def test_vision_status_reports_configuration(draft_service):
     status = draft_service.status()
     assert status["configured"] is False
