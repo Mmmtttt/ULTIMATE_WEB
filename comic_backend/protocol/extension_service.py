@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -101,10 +105,22 @@ def _safe_member_name(name: str) -> str:
     return normalized
 
 
-def _safe_extract(zip_path: Path, target_dir: Path) -> None:
+def _safe_extract(zip_path: Path, target_dir: Path, *, gist_bundle: bool = False) -> None:
     with zipfile.ZipFile(zip_path) as archive:
+        if gist_bundle and (len(archive.infolist()) > 2048 or
+                            sum(entry.file_size for entry in archive.infolist()) > _GIST_TOTAL_MAX_BYTES):
+            raise ValueError("Gist 解压后文件数或体积超过上限")
+        seen = set()
         for info in archive.infolist():
             member_name = _safe_member_name(info.filename)
+            if gist_bundle:
+                parts = member_name.rstrip("/").split("/")
+                if (info.filename != member_name or ":" in member_name or
+                        any(not part or part.endswith((" ", ".")) for part in parts) or
+                        member_name.casefold() in seen or info.flag_bits & 1 or
+                        (info.external_attr >> 16) & 0o170000 == 0o120000):
+                    raise ValueError(f"Gist 扩展包包含不安全路径或重复文件: {info.filename}")
+                seen.add(member_name.casefold())
             if not member_name or member_name.endswith("/"):
                 continue
             target_path = (target_dir / member_name).resolve()
@@ -172,6 +188,8 @@ _GIST_API_ACCEPT = "application/vnd.github+json"
 _GIST_ID_PATTERN = re.compile(r"^[0-9a-fA-F]{8,}$")
 _GIST_FILE_MAX_BYTES = 5 * 1024 * 1024
 _GIST_TOTAL_MAX_BYTES = 20 * 1024 * 1024
+_GIST_BUNDLE = "extension.zip.base64"
+_INSTALL_LOCK = threading.Lock()
 
 
 def _normalize_extension_url(value: str) -> str:
@@ -281,6 +299,8 @@ def _write_gist_files(document: Dict[str, Any], target_dir: Path) -> List[str]:
                     limit=_GIST_FILE_MAX_BYTES,
                     error_label=f"Gist 文件 {name} ",
                 )
+        if len(data) > _GIST_FILE_MAX_BYTES:
+            raise ValueError(f"Gist 文件 {name} 超过单个文件体积上限")
         if not data:
             continue
         total_bytes += len(data)
@@ -293,16 +313,55 @@ def _write_gist_files(document: Dict[str, Any], target_dir: Path) -> List[str]:
     return written
 
 
-def install_extension_from_gist(url: str) -> Dict[str, Any]:
+def _unpack_gist_bundle(work_dir: Path, temp_dir: Path) -> Path:
+    manifest = work_dir / "ultimate-plugin.json"
+    if not manifest.is_file():
+        raise ValueError("Gist 压缩包缺少 ultimate-plugin.json")
+    outer = json.loads(manifest.read_text(encoding="utf-8"))
+    try:
+        data = base64.b64decode(b"".join((work_dir / _GIST_BUNDLE).read_bytes().split()), validate=True)
+    except binascii.Error as exc:
+        raise ValueError("Gist 扩展包 Base64 无效") from exc
+    if not isinstance(outer, dict) or outer.pop("bundle_sha256", "") != hashlib.sha256(data).hexdigest():
+        raise ValueError("Gist 扩展包校验失败，请检查是否完整")
+    archive = temp_dir / "bundle.zip"
+    archive.write_bytes(data)
+    extracted = temp_dir / "unpacked"
+    try:
+        _safe_extract(archive, extracted, gist_bundle=True)
+    except (zipfile.BadZipFile, NotImplementedError) as exc:
+        raise ValueError("Gist 扩展包 ZIP 无效") from exc
+    inner = extracted / "ultimate-plugin.json"
+    if not inner.is_file() or json.loads(inner.read_text(encoding="utf-8")) != outer:
+        raise ValueError("Gist 内外扩展清单不一致")
+    if not isinstance(outer.get("plugin"), dict):
+        raise ValueError("Gist 扩展包插件清单无效")
+    entry = str(outer["plugin"].get("entrypoint") or "")
+    module, _, name = entry.partition(":")
+    path = (extracted / module).resolve()
+    if not name or extracted not in path.parents or not path.is_file():
+        raise ValueError("Gist 扩展包缺少有效入口文件")
+    return extracted
+
+
+def install_extension_from_gist(url: str, *, expected_id: str = "", require_bundle: bool = False) -> Dict[str, Any]:
     """从 GitHub Gist（含 Secret Gist）安装扩展。匿名读取，不需要 token。"""
     gist_id = _parse_gist_url(url)
     document = _fetch_gist_document(gist_id)
+    if document.get("truncated"):
+        raise ValueError("Gist 文件列表不完整")
     root = _install_root(create=True)
     temp_dir = Path(tempfile.mkdtemp(prefix=".gist-", dir=str(root))).resolve()
     try:
         work_dir = temp_dir / "extension"
         written = _write_gist_files(document, work_dir)
-        result = _install_extension_from_directory(work_dir)
+        manifest = work_dir / "ultimate-plugin.json"
+        if _GIST_BUNDLE in written:
+            work_dir = _unpack_gist_bundle(work_dir, temp_dir)
+        elif require_bundle or _GIST_BUNDLE in document["files"]:
+            raise ValueError("Gist 缺少扩展压缩包")
+        elif manifest.is_file() and "bundle_sha256" in json.loads(manifest.read_text(encoding="utf-8")):
+            raise ValueError("Gist 缺少扩展压缩包")
         source = {
             "type": "gist",
             "url": str(url or "").strip(),
@@ -310,9 +369,7 @@ def install_extension_from_gist(url: str) -> Dict[str, Any]:
             "files": written,
             "secret": not bool(document.get("public", False)),
         }
-        result["source"] = source
-        _save_extension_source(str(result.get("plugin_id") or ""), source)
-        return result
+        return _install_extension_from_directory(work_dir, expected_id=expected_id, source=source)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -332,21 +389,32 @@ def _config_path() -> Path:
     return Path(THIRD_PARTY_CONFIG_PATH).expanduser().resolve()
 
 
-def _load_config_document() -> Dict[str, Any]:
+def _load_config_document(*, strict: bool = False) -> Dict[str, Any]:
     path = _config_path()
     if not path.is_file():
         return {"default_adapter": "", "adapters": {}}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        return payload if isinstance(payload, dict) else {"default_adapter": "", "adapters": {}}
-    except Exception:
+        if not isinstance(payload, dict):
+            raise ValueError("第三方配置格式错误")
+        return payload
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ValueError("无法读取第三方配置，已取消扩展安装") from exc
         return {"default_adapter": "", "adapters": {}}
 
 
 def _save_config_document(payload: Dict[str, Any]) -> None:
     path = _config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(payload or {}), ensure_ascii=False, indent=2), encoding="utf-8")
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8")
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _load_extension_sources() -> Dict[str, Dict[str, Any]]:
@@ -364,7 +432,7 @@ def _save_extension_source(plugin_id: str, source: Dict[str, Any]) -> None:
     normalized_plugin_id = str(plugin_id or "").strip()
     if not normalized_plugin_id:
         return
-    payload = _load_config_document()
+    payload = _load_config_document(strict=True)
     sources = payload.get("extension_sources")
     if not isinstance(sources, dict):
         sources = {}
@@ -450,7 +518,7 @@ def list_extensions() -> Dict[str, Any]:
     }
 
 
-def _install_extension_from_directory(source_root: Path) -> Dict[str, Any]:
+def _install_extension_from_directory(source_root: Path, *, expected_id: str = "", source=None) -> Dict[str, Any]:
     """把已解包/已落盘的目录安装成扩展（zip、GitHub 仓库、Gist 共用同一套校验）。"""
     root = _install_root(create=True)
     source_root = Path(source_root)
@@ -462,34 +530,58 @@ def _install_extension_from_directory(source_root: Path) -> Dict[str, Any]:
     plugin_id = _plugin_id(payload)
     if not plugin_id:
         raise ValueError("扩展 manifest 缺少 plugin.id")
+    if expected_id and plugin_id != expected_id:
+        raise ValueError(f"更新扩展 ID 不匹配: 预期 {expected_id}，实际 {plugin_id}")
     _validate_platform(payload)
     _validate_dependency_pool(payload)
 
     source_dir = manifest_path.parent.resolve()
     ignored_manifests = _disable_nested_manifests(source_dir, manifest_path)
-    target_dir = (root / _safe_dir_name(plugin_id)).resolve()
-    if root not in target_dir.parents:
-        raise ValueError("扩展安装目录越界")
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
-    shutil.move(str(source_dir), str(target_dir))
+    target_dir = root / _safe_dir_name(plugin_id)
+    with _INSTALL_LOCK:
+        _replace_extension(source_dir, target_dir, source_root.parent / "previous", plugin_id, source)
     return {
+        **({"source": source} if source else {}),
         "plugin_id": plugin_id,
         "directory": target_dir.name,
         "ignored_manifests": ignored_manifests,
         "requires_restart": True,
-        "message": "扩展安装成功，重启后生效",
+        "message": "扩展更新成功，重启后生效" if expected_id else "扩展安装成功，重启后生效",
     }
 
 
-def _install_extension_zip_path(zip_path: Path) -> Dict[str, Any]:
+def _replace_extension(source_dir: Path, target_dir: Path, backup: Path, plugin_id: str, source) -> None:
+    if target_dir.resolve() != target_dir:
+        raise ValueError("扩展安装目录越界")
+    # All staging directories live on the install volume. Keep the previous
+    # version until both the code and the saved update source are committed.
+    if target_dir.exists():
+        old_manifest = target_dir / "ultimate-plugin.json"
+        if old_manifest.is_file() and _plugin_id(json.loads(old_manifest.read_text(encoding="utf-8"))) != plugin_id:
+            raise ValueError("扩展安装目录已被其他插件占用")
+        target_dir.rename(backup)
+    installed = False
+    try:
+        source_dir.rename(target_dir)
+        installed = True
+        if source:
+            _save_extension_source(plugin_id, source)
+    except Exception:
+        if installed:
+            target_dir.rename(source_dir)
+        if backup.exists():
+            backup.rename(target_dir)
+        raise
+
+
+def _install_extension_zip_path(zip_path: Path, *, expected_id: str = "", source=None) -> Dict[str, Any]:
     root = _install_root(create=True)
     temp_dir = Path(tempfile.mkdtemp(prefix=".install-", dir=str(root))).resolve()
     try:
         extract_dir = temp_dir / "extract"
         extract_dir.mkdir(parents=True, exist_ok=True)
         _safe_extract(zip_path, extract_dir)
-        return _install_extension_from_directory(extract_dir)
+        return _install_extension_from_directory(extract_dir, expected_id=expected_id, source=source)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -509,10 +601,10 @@ def install_extension_zip(file_storage) -> Dict[str, Any]:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def install_extension_from_github(url: str) -> Dict[str, Any]:
+def install_extension_from_github(url: str, *, expected_id: str = "") -> Dict[str, Any]:
     # Gist 链接复用同一入口：前端与 /extensions/install-github 接口无需区分来源
     if _is_gist_url(url):
-        return install_extension_from_gist(url)
+        return install_extension_from_gist(url, expected_id=expected_id)
     owner, repo, ref = _parse_github_repo_url(url)
     resolved_ref = ref or _resolve_github_default_branch(owner, repo)
     archive_url = f"https://codeload.github.com/{owner}/{repo}/zip/{urllib.parse.quote(resolved_ref, safe='/')}"
@@ -521,7 +613,6 @@ def install_extension_from_github(url: str) -> Dict[str, Any]:
     try:
         zip_path = temp_dir / "repo.zip"
         _download_url_to_file(archive_url, zip_path)
-        result = _install_extension_zip_path(zip_path)
         source = {
             "type": "github",
             "url": str(url or "").strip(),
@@ -529,9 +620,7 @@ def install_extension_from_github(url: str) -> Dict[str, Any]:
             "repo": repo,
             "ref": resolved_ref,
         }
-        result["source"] = source
-        _save_extension_source(str(result.get("plugin_id") or ""), source)
-        return result
+        return _install_extension_zip_path(zip_path, expected_id=expected_id, source=source)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -544,10 +633,12 @@ def reinstall_saved_extension(plugin_id: str) -> Dict[str, Any]:
     if source_type == "gist" or _is_gist_url(url):
         if not url:
             raise ValueError("该扩展没有已保存的 Gist 安装链接")
-        return install_extension_from_gist(url)
+        return install_extension_from_gist(
+            url, expected_id=normalized_plugin_id, require_bundle=_GIST_BUNDLE in (source.get("files") or [])
+        )
     if source_type != "github" or not url:
         raise ValueError("该扩展没有已保存的 GitHub 安装链接")
-    return install_extension_from_github(url)
+    return install_extension_from_github(url, expected_id=normalized_plugin_id)
 
 
 def delete_extension(plugin_id: str) -> Dict[str, Any]:
@@ -558,8 +649,9 @@ def delete_extension(plugin_id: str) -> Dict[str, Any]:
     target_dir = (root / _safe_dir_name(normalized_plugin_id)).resolve()
     if root not in target_dir.parents:
         raise ValueError("扩展安装目录越界")
-    if target_dir.exists():
-        shutil.rmtree(target_dir)
+    with _INSTALL_LOCK:
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
     return {
         "plugin_id": normalized_plugin_id,
         "deleted": True,

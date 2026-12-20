@@ -6,8 +6,12 @@
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -240,3 +244,113 @@ def test_github_repo_url_does_not_go_through_gist_path(sandbox, monkeypatch):
     monkeypatch.setattr(svc, "_parse_github_repo_url", _sentinel)
     with pytest.raises(ValueError, match="repo-path-reached"):
         svc.install_extension_from_github("https://github.com/owner/repo")
+
+
+def _bundle(plugin_id="video.demo", version="1.0", extra=None, entry=True):
+    manifest = _manifest(plugin_id)
+    manifest["plugin"]["version"] = version
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("ultimate-plugin.json", json.dumps(manifest))
+        if entry:
+            archive.writestr("ultimate_provider.py", "class DemoProvider: pass")
+        archive.writestr("lib/assets/icon.bin", b"\x00\xfe\xab")
+        for path, data in (extra or {}).items():
+            archive.writestr(path, data)
+    data = buf.getvalue()
+    manifest["bundle_sha256"] = hashlib.sha256(data).hexdigest()
+    return {"public": False, "files": {
+        "ultimate-plugin.json": {"content": json.dumps(manifest)},
+        "extension.zip.base64": {"content": base64.b64encode(data).decode()},
+    }}
+
+
+def test_migrate_repo_to_bundle_update_and_reinstall(sandbox, monkeypatch):
+    root, config = sandbox
+    config.write_text(json.dumps({
+        "adapters": {"demo": {"enabled": True}},
+        "extension_sources": {"video.demo": {"type": "github", "url": "https://github.com/u/repo"}},
+    }), encoding="utf-8")
+    url = GIST_URL + "/demo"
+    _install(monkeypatch, _bundle(), url)
+    dest = root / "video.demo"
+    assert (dest / "lib/assets/icon.bin").read_bytes() == b"\x00\xfe\xab"
+    assert not (dest / "extension.zip.base64").exists()
+    (dest / "retired.py").touch()
+    seen = []
+
+    def fetch(gist_id):
+        seen.append(gist_id)
+        return _bundle(version="2.0")
+
+    monkeypatch.setattr(svc, "_fetch_gist_document", fetch)
+    svc.reinstall_saved_extension("video.demo")
+    assert not (dest / "retired.py").exists()
+    row = svc.list_extensions()["installed"][0]
+    assert row["version"] == "2.0" and row["source"]["url"] == url
+    svc.delete_extension("video.demo")
+    svc.reinstall_saved_extension("video.demo")
+    assert seen == [GIST_ID, GIST_ID]
+    assert json.loads(config.read_text(encoding="utf-8"))["adapters"]["demo"]["enabled"]
+
+
+@pytest.mark.parametrize("fault", ["identity", "missing", "base64", "digest", "manifest", "entry",
+                                    "escape", "duplicate", "limit", "flat", "save"])
+def test_bad_update_preserves_installed_version(sandbox, monkeypatch, fault):
+    root, config = sandbox
+    _install(monkeypatch, _bundle())
+    saved = config.read_bytes()
+    doc = _bundle(version="2.0")
+    files = doc["files"]
+    if fault == "identity":
+        doc = _bundle(plugin_id="video.other")
+    elif fault == "missing":
+        files.pop("extension.zip.base64")
+    elif fault == "base64":
+        files["extension.zip.base64"]["content"] = "???!"
+    elif fault == "digest":
+        files["extension.zip.base64"]["content"] = "YQ=="
+    elif fault == "manifest":
+        files["ultimate-plugin.json"]["content"] = files["ultimate-plugin.json"]["content"].replace("2.0", "3.0")
+    elif fault == "entry":
+        doc = _bundle(entry=False)
+    elif fault == "escape":
+        doc = _bundle(extra={"../evil": b"x"})
+    elif fault == "duplicate":
+        doc = _bundle(extra={"ULTIMATE_PROVIDER.py": b"x"})
+    elif fault == "limit":
+        doc = _bundle(extra={"big": b"0" * 50000})
+        monkeypatch.setattr(svc, "_GIST_TOTAL_MAX_BYTES", 10000)
+    elif fault == "flat":
+        doc = _document()
+    elif fault == "save":
+        def fail(*args):
+            raise OSError("disk full")
+        monkeypatch.setattr(svc, "_save_extension_source", fail)
+    monkeypatch.setattr(svc, "_fetch_gist_document", lambda _: doc)
+    with pytest.raises(OSError if fault == "save" else ValueError):
+        svc.reinstall_saved_extension("video.demo")
+    assert [item.name for item in root.iterdir()] == ["video.demo"]
+    assert svc.list_extensions()["installed"][0]["version"] == "1.0"
+    assert config.read_bytes() == saved
+
+
+def test_flat_gist_upgrades_to_truncated_bundle(sandbox, monkeypatch):
+    _install(monkeypatch, _document())
+    doc = _bundle()
+    entry = doc["files"]["extension.zip.base64"]
+    data = entry["content"].encode()
+    entry.update(truncated=True, content="partial", raw_url="https://gist.githubusercontent.com/raw/extension.zip.base64")
+    monkeypatch.setattr(svc, "_download_bytes", lambda url, **kwargs: data)
+    monkeypatch.setattr(svc, "_fetch_gist_document", lambda _: doc)
+    result = svc.reinstall_saved_extension("video.demo")
+    assert "extension.zip.base64" in result["source"]["files"]
+
+
+def test_unreadable_config_is_not_replaced(sandbox, monkeypatch):
+    root, config = sandbox
+    config.write_bytes(b'{"adapters":')
+    with pytest.raises(ValueError, match="无法读取第三方配置"):
+        _install(monkeypatch, _bundle())
+    assert config.read_bytes() == b'{"adapters":'
+    assert not (root / "video.demo").exists()

@@ -1,0 +1,58 @@
+{
+  "pk": {
+    "directory": "Picacomic-Crawler",
+    "id": "comic.picacomic",
+    "files": [
+      "picacomic_android_runtime.py", "picacomic_api.py",
+      "src/picacomic/__init__.py", "src/picacomic/cl.py",
+      "src/picacomic/picacomic_api.py", "src/picacomic/picacomic_client_impl.py",
+      "src/picacomic/picacomic_client_interface.py", "src/picacomic/picacomic_config.py",
+      "src/picacomic/picacomic_downloader.py", "src/picacomic/picacomic_entity.py",
+      "src/picacomic/picacomic_exception.py", "src/picacomic/picacomic_option.py",
+      "src/picacomic/picacomic_plugin.py", "src/picacomic/picacomic_toolkit.py"
+    ]
+  },
+  "jm": {
+    "directory": "JMComic-Crawler-Python",
+    "id": "comic.jmcomic",
+    "files": [
+      "android_runtime.py", "jmcomic_api.py", "lib/LICENSE",
+      "lib/src/jmcomic/__init__.py", "lib/src/jmcomic/api.py", "lib/src/jmcomic/cl.py",
+      "lib/src/jmcomic/jm_client_impl.py", "lib/src/jmcomic/jm_client_interface.py",
+      "lib/src/jmcomic/jm_config.py", "lib/src/jmcomic/jm_downloader.py",
+      "lib/src/jmcomic/jm_entity.py", "lib/src/jmcomic/jm_exception.py",
+      "lib/src/jmcomic/jm_option.py", "lib/src/jmcomic/jm_plugin.py",
+      "lib/src/jmcomic/jm_toolkit.py"
+    ]
+  },
+  "javdb": {
+    "directory": "javdb-api-scraper",
+    "id": "video.javdb",
+    "templates": {"config.py": "config.example.py"},
+    "files": [
+      "javdb_api.py", "javdb_utils.py", "lib/__init__.py", "lib/adapter_factory.py",
+      "lib/auto_login.py", "lib/base_adapter.py", "lib/crypto_utils.py",
+      "lib/external_api.py", "lib/javbus_adapter.py", "lib/javdb_adapter.py",
+      "lib/login.py", "lib/platform.py", "lib/tag_manager.py",
+      "lib/screenshots/1.png", "lib/screenshots/2.png", "lib/screenshots/3.png",
+      "helpers/cookie_guide/index.html", "helpers/cookie_guide/assets/1.png",
+      "helpers/cookie_guide/assets/2.png", "helpers/cookie_guide/assets/3.png",
+      "output/tags_database.enc", "player/av_player_server.py", "player/index.html"
+    ]
+  },
+  "missav": {
+    "directory": "Missav",
+    "id": "video.missav",
+    "files": [
+      "missav/__init__.py", "missav/client.py",
+      "missav/player/av_player_server.py", "missav/player/index.html"
+    ]
+  },
+  "javbus": {
+    "directory": "JavBus",
+    "id": "video.javbus",
+    "files": [
+      "lib/__init__.py", "lib/base_adapter.py", "lib/javbus_adapter.py", "lib/platform.py"
+    ]
+  }
+}
