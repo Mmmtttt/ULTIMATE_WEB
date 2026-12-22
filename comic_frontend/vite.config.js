@@ -119,8 +119,33 @@ if (backendSslEnabled) {
 console.log(`[vite] Backend target: ${backendTarget}`)
 console.log(`[vite] Auth enabled: ${authEnabled}`)
 
+// Keep Vite's module scripts and external stylesheets intact. Only the
+// packaged, same-origin stylesheet needs a plain stylesheet request.
+const localStyles = {
+  name: 'ultimate-local-styles',
+  apply: 'build',
+  transformIndexHtml: {
+    order: 'post',
+    handler(html) {
+      return html.replace(/<link\b[^>]*>/gi, tag => {
+        if (!/\srel=["']stylesheet["']/i.test(tag) ||
+            !/\shref=["'](?:\/|\.\/)?assets\//i.test(tag)) return tag
+        return tag.replace(/\s+crossorigin(?:=["'](?:anonymous)?["'])?(?=\s|\/?>)/i, '')
+      })
+    }
+  }
+}
+
 export default defineConfig({
-  plugins: [vue(), spaceProxy],
+  plugins: [vue(), spaceProxy, localStyles],
+  build: {
+    modulePreload: {
+      // Avoid a burst of TLS handshakes before the first stylesheet arrives.
+      resolveDependencies(_filename, deps, { hostType }) {
+        return hostType === 'html' ? deps.slice(0, 2) : deps
+      }
+    }
+  },
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src')

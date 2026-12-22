@@ -6,6 +6,8 @@ import shutil
 import sys
 import tempfile
 
+from core.startup_lock import startup_lock
+
 
 DEFAULT_PROJECT_PASSWORD = "123456"
 
@@ -261,6 +263,16 @@ BACKEND_ROOT = _resolve_backend_root()
 
 
 def resolve_server_config_path() -> str:
+    override = os.environ.get("SERVER_CONFIG_PATH", "").strip()
+    path = _expand_path(override) if override else os.path.join(APP_CONFIG_DIR, "server_config.json")
+    if os.path.exists(path) or os.environ.get("ANDROID_APP_FILES_DIR"):
+        return _initialize_server_config()
+    # Both desktop processes may start before either has created the config.
+    with startup_lock(path + ".init.lock"):
+        return _initialize_server_config()
+
+
+def _initialize_server_config() -> str:
     legacy_candidates = []
 
     if getattr(sys, "frozen", False):

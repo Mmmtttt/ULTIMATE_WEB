@@ -13,16 +13,23 @@ from __future__ import annotations
 
 import os
 import socket
+import ssl
+import tempfile
 from datetime import datetime, timedelta, timezone
+from ipaddress import IPv4Network
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 from core.config_paths import APP_CONFIG_DIR
+from core.startup_lock import startup_lock
 
 
 SSL_DIR_NAME = "ssl"
 CERT_FILENAME = "cert.pem"
 KEY_FILENAME = "key.pem"
 CERT_VALIDITY_DAYS = 3650  # ~10 years
+RENEW_BEFORE = timedelta(days=30)
+LAN_NETWORKS = tuple(IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 _cryptography_available: Optional[bool] = None
 
@@ -78,6 +85,14 @@ def _collect_san_names() -> List[str]:
     except Exception:
         pass
 
+    # The hostname can resolve only to loopback on Linux. UDP connect selects
+    # a local address without sending a packet or requiring Internet access.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            names.add(probe.getsockname()[0])
+    except OSError:
+        pass
     return sorted(names)
 
 
@@ -138,7 +153,7 @@ def _generate_self_signed_cert(private_key, san_names: List[str]):
                 except Exception:
                     san_entries.append(x509.DNSName(name))
             else:
-                san_entries.append(x509.DNSName(name))
+                san_entries.append(x509.DNSName(name.encode("idna").decode("ascii")))
         cert_builder = cert_builder.add_extension(
             x509.SubjectAlternativeName(san_entries),
             critical=False,
@@ -148,23 +163,74 @@ def _generate_self_signed_cert(private_key, san_names: List[str]):
     return cert
 
 
+def _validate_pair(cert_path, key_path):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert_path, key_path, password=lambda: b"")
+
+
 def _write_pem_files(cert, private_key, cert_path: str, key_path: str) -> None:
-    """Write certificate and private key to PEM files."""
+    """Validate the staged pair before replacing any live file."""
     from cryptography.hazmat.primitives import serialization
+    cp, kp = Path(cert_path), Path(key_path)
+    cp.parent.mkdir(parents=True, exist_ok=True)
+    kp.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cp.parent) as staging:
+        staged_cert = Path(staging) / CERT_FILENAME
+        staged_cert.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        if private_key is None:
+            _validate_pair(staged_cert, kp)
+        else:
+            with tempfile.TemporaryDirectory(dir=kp.parent) as key_staging:
+                staged_key = Path(key_staging) / KEY_FILENAME
+                staged_key.write_bytes(private_key.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption(),
+                ))
+                if os.name != "nt":
+                    staged_key.chmod(0o600)
+                _validate_pair(staged_cert, staged_key)
+                os.replace(staged_key, kp)
+        os.replace(staged_cert, cp)
 
-    os.makedirs(os.path.dirname(cert_path), exist_ok=True)
 
-    cert_pem = cert.public_bytes(encoding=serialization.Encoding.PEM)
-    with open(cert_path, "wb") as f:
-        f.write(cert_pem)
+def _managed_pair_is_current(cp, kp, names):
+    from cryptography import x509
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.x509.oid import NameOID
+    from ipaddress import IPv4Address
 
-    key_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.TraditionalOpenSSL,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-    with open(key_path, "wb") as f:
-        f.write(key_pem)
+    try:
+        cert = x509.load_pem_x509_certificate(Path(cp).read_bytes())
+    except (FileNotFoundError, ValueError):
+        return False
+    # Respect user-provided PEM pairs even when installed in the default directory.
+    if cert.issuer != cert.subject or not any(
+        attr.value == "ULTIMATE_WEB" for attr in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    ):
+        _validate_pair(cp, kp)
+        return True
+    try:
+        _validate_pair(cp, kp)
+        cert.verify_directly_issued_by(cert)
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except (FileNotFoundError, ssl.SSLError, InvalidSignature, x509.ExtensionNotFound, ValueError):
+        return False
+    now = datetime.now(timezone.utc)
+    if hasattr(cert, "not_valid_after_utc"):
+        start, end = cert.not_valid_before_utc, cert.not_valid_after_utc
+    else:  # cryptography 41
+        start = cert.not_valid_before.replace(tzinfo=timezone.utc)
+        end = cert.not_valid_after.replace(tzinfo=timezone.utc)
+    if not start <= now < end - RENEW_BEFORE:
+        return False
+    ips = set(san.get_values_for_type(x509.IPAddress))
+    required = {IPv4Address("127.0.0.1")}
+    for name in names:
+        if _looks_like_ip(name):
+            addr = IPv4Address(name)
+            if any(addr in network for network in LAN_NETWORKS):
+                required.add(addr)
+    return required <= ips and "localhost" in san.get_values_for_type(x509.DNSName)
 
 
 def cert_files_exist(cert_path: Optional[str] = None, key_path: Optional[str] = None) -> bool:
@@ -200,37 +266,46 @@ def generate_self_signed_cert(cert_path: Optional[str] = None,
 def ensure_ssl_cert(cert_path: Optional[str] = None,
                     key_path: Optional[str] = None,
                     auto_generate: bool = True) -> Optional[Tuple[str, str]]:
-    """
-    Ensure SSL certificate files exist.
-
-    If files already exist, return their paths.
-    If auto_generate is True and files are missing, generate them.
-    Returns None if certificates cannot be provided.
-    """
+    """Only auto-maintain the application's own default certificate."""
     cp = cert_path or get_cert_path()
     kp = key_path or get_key_path()
 
-    if cert_files_exist(cp, kp):
+    if cert_path or key_path or not auto_generate or not _check_cryptography():
+        if bool(cert_path) != bool(key_path) or not cert_files_exist(cp, kp):
+            return None
+        _validate_pair(cp, kp)
         return cp, kp
 
-    if not auto_generate:
-        return None
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
 
-    if not _check_cryptography():
-        return None
-
-    try:
-        return generate_self_signed_cert(cp, kp)
-    except Exception:
-        return None
+    with startup_lock(Path(get_ssl_dir()) / ".generation.lock"):
+        names = _collect_san_names()
+        if _managed_pair_is_current(cp, kp, names):
+            return cp, kp
+        # Renewal normally replaces only the certificate. Readers never see
+        # a mismatched pair during an address change.
+        try:
+            key = serialization.load_pem_private_key(Path(kp).read_bytes(), password=None)
+        except (FileNotFoundError, ValueError, TypeError):
+            key = None
+        reuse = isinstance(key, rsa.RSAPrivateKey) and key.key_size >= 2048
+        if not reuse:
+            key = _generate_private_key()
+        cert = _generate_self_signed_cert(key, names)
+        _write_pem_files(cert, None if reuse else key, cp, kp)
+        return cp, kp
 
 
 def get_ssl_context_tuple(cert_path: Optional[str] = None,
                           key_path: Optional[str] = None,
-                          auto_generate: bool = True) -> Optional[Tuple[str, str]]:
+                          auto_generate: bool = True) -> Tuple[str, str]:
     """
     Return a (cert_path, key_path) tuple suitable for Flask ssl_context.
 
-    Returns None if SSL is not available.
+    Never silently serve plaintext when HTTPS was requested.
     """
-    return ensure_ssl_cert(cert_path, key_path, auto_generate)
+    pair = ensure_ssl_cert(cert_path, key_path, auto_generate)
+    if not pair:
+        raise RuntimeError("HTTPS 证书不可用，请检查证书和私钥路径、自动生成设置及 cryptography 依赖")
+    return pair

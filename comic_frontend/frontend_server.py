@@ -152,17 +152,11 @@ def _resolve_ssl_context():
     cert_path = _resolve_ssl_cert_path()
     key_path = _resolve_ssl_key_path()
     auto_generate = _resolve_ssl_auto_generate()
-    try:
-        result = get_ssl_context_tuple(
-            cert_path=cert_path or None,
-            key_path=key_path or None,
-            auto_generate=auto_generate,
-        )
-        if result:
-            return result
-    except Exception as e:
-        print(f"[frontend] SSL setup failed, falling back to HTTP: {e}")
-    return None
+    return get_ssl_context_tuple(
+        cert_path=cert_path or None,
+        key_path=key_path or None,
+        auto_generate=auto_generate,
+    )
 
 
 def _resolve_frontend_dist_dir() -> str:

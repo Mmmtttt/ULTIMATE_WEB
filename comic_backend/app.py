@@ -248,21 +248,11 @@ def _resolve_ssl_context():
     cert_path = _resolve_ssl_cert_path()
     key_path = _resolve_ssl_key_path()
     auto_generate = _resolve_ssl_auto_generate()
-    try:
-        result = get_ssl_context_tuple(
-            cert_path=cert_path or None,
-            key_path=key_path or None,
-            auto_generate=auto_generate,
-        )
-        if result:
-            app_logger.info(
-                f"SSL enabled: cert={result[0]}, key={result[1]}"
-            )
-            return result
-        app_logger.warning("SSL enabled but certificate unavailable, falling back to HTTP")
-    except Exception as e:
-        app_logger.warning(f"SSL setup failed, falling back to HTTP: {e}")
-    return None
+    return get_ssl_context_tuple(
+        cert_path=cert_path or None,
+        key_path=key_path or None,
+        auto_generate=auto_generate,
+    )
 
 
 HOST = _resolve_backend_host()
