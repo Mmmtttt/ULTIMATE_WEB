@@ -23,6 +23,10 @@ for (const width of [360, 1280]) {
       await route.fulfill({ contentType: "image/svg+xml",
         body: `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="${height}"><rect width="100%" height="100%" fill="#39537b"/></svg>` });
     });
+    await page.route("**/api/v1/**/image?**", async route => {
+      await route.fulfill({ contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="300"><rect width="100%" height="100%" fill="#49678e"/></svg>' });
+    });
     await page.goto("/random-feed");
     await page.locator(".feed-image-shell").first().click();
     const actions = page.locator(".quick-actions");
@@ -43,7 +47,7 @@ for (const width of [360, 1280]) {
     await page.getByRole("button", { name: "书签墙" }).click();
     const wall = page.locator(".wall-scroll");
     await expect(wall.locator(".wall-cell")).toHaveCount(24);
-    await expect(wall.getByText("暂无页面缓存")).toBeVisible();
+    await expect(wall.getByText("暂无页面缓存")).toHaveCount(0);
     await expect(wall.getByText(/A favourite page/)).toBeVisible();
     const previewImage = wall.locator(".wall-picture:not(:disabled)").first();
     await previewImage.click();

@@ -24,8 +24,8 @@
           <div :ref="observeCard" class="wall-card">
             <button type="button" class="wall-picture" :aria-label="'放大 ' + item.title + ' 第 ' + item.position + ' 页'"
               :disabled="missing.has(keyOf(item))" @click="preview = item">
-              <img v-if="!missing.has(keyOf(item))" :src="thumbnail(item)" :alt="item.title" loading="lazy"
-                decoding="async" @load="$event.target.classList.add('loaded')" @error="missing.add(keyOf(item))" />
+              <img v-if="!missing.has(keyOf(item))" :src="imageUrl(item)" :alt="item.title" loading="lazy"
+                decoding="async" @load="$event.target.classList.add('loaded')" @error="handleImageError(item)" />
               <span v-else class="wall-missing"><van-icon name="photo-fail" />暂无页面缓存</span>
               <span class="wall-page"><van-icon name="like" />第 {{ item.position }} 页</span>
             </button>
@@ -76,6 +76,7 @@ const items = ref([])
 const total = ref(0)
 const authors = ref([])
 const missing = ref(new Set())
+const originalFallbacks = ref(new Set())
 const preview = ref(null)
 const previewVisible = computed({
   get: () => Boolean(preview.value),
@@ -119,6 +120,18 @@ function thumbnail(item) {
 function original(item) {
   const path = item.source === 'preview' ? 'recommendation/cache/image?recommendation_id=' : 'comic/image?comic_id='
   return toBackendUrl('/api/v1/' + path + encodeURIComponent(item.content_id) + '&page_num=' + item.position)
+}
+function imageUrl(item) {
+  const key = keyOf(item)
+  return originalFallbacks.value.has(key) ? original(item) : thumbnail(item)
+}
+function handleImageError(item) {
+  const key = keyOf(item)
+  if (!originalFallbacks.value.has(key)) {
+    originalFallbacks.value = new Set(originalFallbacks.value).add(key)
+    return
+  }
+  missing.value = new Set(missing.value).add(key)
 }
 function read(item) {
   preview.value = null
@@ -167,7 +180,8 @@ function reset() {
   measure.disconnect()
   items.value = []
   total.value = 0
-  missing.value.clear()
+  missing.value = new Set()
+  originalFallbacks.value = new Set()
   hasMore.value = true
   load()
 }
