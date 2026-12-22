@@ -208,20 +208,46 @@
         </div>
       </div>
       
-      <div class="preview-section" v-if="previewImages.length > 0">
+      <div class="preview-section" v-if="previewImages.length || previewLoading || previewFailed">
         <h2 class="section-title">内容预览</h2>
-        <div class="preview-grid">
+        <div
+          v-if="previewLoading"
+          class="preview-grid preview-pending"
+          :class="{ 'reserve-preview-actions': comic.total_page > previewColumns }"
+          role="status"
+        >
+          <div v-for="n in Math.min(previewColumns, comic.total_page)" :key="n" class="preview-placeholder" />
+          <van-loading size="16px">正在获取预览图</van-loading>
+        </div>
+        <div v-else-if="previewFailed" class="preview-retry">
+          暂时无法获取预览图
+          <van-button plain round size="small" type="primary" @click="loadRemotePreview">重试</van-button>
+        </div>
+        <div v-else class="preview-grid">
           <div 
             v-for="(item, index) in displayedPreviewItems" 
-            :key="index" 
+            :key="index"
             class="preview-item" 
             @click="previewImage(index)"
           >
-            <img 
-              :src="item.url" 
+            <button
+              v-if="failedPreviewImages.has(item.url)"
+              class="preview-image-retry"
+              type="button"
+              @click.stop="failedPreviewImages.delete(item.url)"
+            >加载失败，点击重试</button>
+            <img
+              v-else
+              :src="item.url"
+              :alt="`第${item.pageNum}页预览`"
+              :loading="isThirdPartyMode ? 'lazy' : undefined"
+              :fetchpriority="isThirdPartyMode ? 'low' : undefined"
+              :referrerpolicy="isThirdPartyMode ? 'no-referrer' : undefined"
+              :class="{ 'remote-preview-image': isThirdPartyMode }"
               class="preview-image"
+              @error="isThirdPartyMode && failedPreviewImages.add(item.url)"
             />
-            <div class="preview-hover-overlay">
+            <div v-if="!isThirdPartyMode || (comic.image_urls.length && !failedPreviewImages.has(item.url))" class="preview-hover-overlay">
               <button class="preview-jump-btn" @click.stop="goToPreviewPage(item.pageNum)">
                 跳转到此页
               </button>
@@ -229,7 +255,7 @@
             <span class="preview-page">第{{ item.pageNum }}页</span>
           </div>
         </div>
-        <div class="preview-actions">
+        <div v-if="!isThirdPartyMode || isPreviewLimited" class="preview-actions">
           <button
             v-if="isPreviewLimited && hasMorePreviews"
             class="preview-action-btn"
@@ -497,6 +523,10 @@ const showPreview = ref(false)
 const previewIndex = ref(0)
 const previewLimit = ref(0)
 const previewColumns = ref(2)
+const previewLoading = ref(false)
+const previewFailed = ref(false)
+const failedPreviewImages = ref(new Set())
+let remoteRequest
 const allTags = ref([])
 const selectedTagIds = ref([])
 const selectedListIds = ref([])
@@ -551,16 +581,8 @@ const progressPercent = computed(() => {
 
 const previewImages = computed(() => {
   if (!comic.value) return []
-  if (isThirdPartyMode.value) {
-    if (comic.value.preview_urls && comic.value.preview_urls.length > 0) {
-      return comic.value.preview_urls
-    }
-    if (!comic.value.preview_pages) return []
-    return comic.value.preview_pages.map((page) => {
-      return typeof page === 'string' && page.startsWith('http')
-        ? page
-        : buildImageUrl(comic.value.id, page)
-    })
+  if (isThirdPartyMode.value || comic.value.remoteDetail) {
+    return (comic.value.preview_urls || []).map(buildCoverUrl)
   }
   if (!comic.value.preview_pages) return []
   return comic.value.preview_pages.map(page => getImageUrl(comic.value.id, page))
@@ -573,11 +595,6 @@ function updatePreviewColumns() {
   else if (w >= 480) previewColumns.value = 3
   else previewColumns.value = 2
 }
-
-const displayedPreviews = computed(() => {
-  if (previewLimit.value <= 0) return previewImages.value
-  return previewImages.value.slice(0, previewLimit.value)
-})
 
 const previewItems = computed(() => {
   if (!comic.value) return []
@@ -698,9 +715,15 @@ function getImageUrl(comicId, pageNum) {
 
 async function fetchComicDetail() {
   const comicId = route.params.id
+  remoteRequest?.abort()
+  previewLoading.value = false
+  previewFailed.value = false
+  failedPreviewImages.value.clear()
   isLoading.value = true
 
   if (isThirdPartyMode.value) {
+    comic.value = null
+    thirdPartyError.value = ''
     await fetchThirdPartyDetail(comicId)
     return
   }
@@ -739,11 +762,15 @@ function recordReadingHistory(detail) {
 }
 
 async function fetchThirdPartyDetail(comicId) {
+  remoteRequest = new AbortController()
+  const { signal } = remoteRequest
   try {
-    const response = await comicApi.thirdPartyDetail(comicId, route.query.platform)
+    const response = await comicApi.thirdPartyDetail(comicId, route.query.platform, signal)
+    if (signal.aborted) return
     if (response.code === 200 && response.data) {
       const data = response.data
       comic.value = {
+        remoteDetail: true,
         id: data.id || data.album_id || comicId,
         title: data.title || data.name || '',
         author: data.author || data.artist || '',
@@ -752,21 +779,48 @@ async function fetchThirdPartyDetail(comicId) {
         total_page: data.total_page || data.page_count || data.pages || 0,
         preview_urls: data.preview_urls || [],
         image_urls: data.image_urls || [],
-        preview_pages: data.preview_pages || data.preview_images || [],
+        preview_pages: data.preview_pages || [],
         tags: data.tags || [],
         chapters: data.chapters || [],
         score: data.score || 0,
         source: route.query.platform,
+      }
+      if (!comic.value.preview_urls.length && data.can_resolve_preview && comic.value.total_page > 0) {
+        void loadRemotePreview()
       }
     } else {
       thirdPartyError.value = response?.msg || '获取漫画详情失败'
       console.warn('[ThirdParty] 响应异常:', response)
     }
   } catch (error) {
+    if (signal.aborted) return
     thirdPartyError.value = error?.message || '获取第三方漫画详情失败'
     console.error('[ThirdParty] 获取第三方漫画详情失败:', error)
   } finally {
-    isLoading.value = false
+    if (!signal.aborted) isLoading.value = false
+  }
+}
+
+async function loadRemotePreview() {
+  const { signal } = remoteRequest
+  if (signal.aborted || previewLoading.value) return
+  previewLoading.value = true
+  previewFailed.value = false
+  try {
+    const response = await comicApi.thirdPartyPreview(
+      route.params.id, route.query.platform, comic.value.total_page, signal
+    )
+    if (signal.aborted) return
+    if (response.code === 200 && response.data?.preview_urls?.length) {
+      comic.value.preview_pages = response.data.preview_pages
+      comic.value.preview_urls = response.data.preview_urls
+    } else {
+      previewFailed.value = true
+    }
+  } catch {
+    if (!signal.aborted) previewFailed.value = true
+  } finally {
+    if (!signal.aborted) previewLoading.value = false
   }
 }
 
@@ -1290,6 +1344,9 @@ async function handleRemoveTag(tag) {
 
 onMounted(async () => {
   console.log('[Detail] onMounted, id:', route.params.id)
+  updatePreviewColumns()
+  previewLimit.value = previewColumns.value
+  window.addEventListener('resize', onWindowResize)
   await fetchComicDetail()
   if (route.query.autoread === '1' && comic.value) {
     // 先 await 清除 autoread 参数（此时没有其他导航竞争），再跳转阅读器
@@ -1297,23 +1354,35 @@ onMounted(async () => {
     startReading()
     return
   }
-  await fetchAllTags()
-  await listStore.fetchLists('comic')
-  updatePreviewColumns()
-  previewLimit.value = previewColumns.value
-  window.addEventListener('resize', onWindowResize)
+  if (!isThirdPartyMode.value) {
+    await fetchAllTags()
+    await listStore.fetchLists('comic')
+  }
 })
 
 onUnmounted(() => {
+  remoteRequest?.abort()
   window.removeEventListener('resize', onWindowResize)
 })
 
 function onWindowResize() {
+  const showingFirstRow = previewLimit.value === previewColumns.value
   updatePreviewColumns()
+  if (showingFirstRow) previewLimit.value = previewColumns.value
 }
 
-watch(() => route.params.id, async (newId) => {
-  console.log('[Detail] watch id:', newId)
+watch([() => route.params.id, () => route.query.platform], async ([id, platform], [previousId]) => {
+  if (route.name !== 'ComicDetail') return
+  // Import clears the platform query; the remote ID is not a local library ID.
+  if (id === previousId && !platform) {
+    remoteRequest?.abort()
+    previewLoading.value = false
+    previewFailed.value = false
+    return
+  }
+  showPreview.value = false
+  previewIndex.value = 0
+  previewLimit.value = previewColumns.value
   await fetchComicDetail()
 })
 
@@ -1813,6 +1882,14 @@ watch(showListPopup, async (val) => {
   font-size: 15px;
 }
 
+.preview-retry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
 .preview-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -1849,6 +1926,40 @@ watch(showListPopup, async (val) => {
   width: 100%;
   height: auto;
   display: block;
+}
+
+.preview-pending {
+  position: relative;
+}
+
+.preview-pending .van-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.reserve-preview-actions {
+  margin-bottom: 50px;
+}
+
+.preview-placeholder,
+.remote-preview-image,
+.preview-image-retry {
+  aspect-ratio: 3 / 4;
+  object-fit: cover;
+  object-position: top;
+  background: var(--surface-2);
+  border-radius: 10px;
+}
+
+.preview-image-retry {
+  width: 100%;
+  border: 0;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .preview-page {

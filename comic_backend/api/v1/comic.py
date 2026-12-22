@@ -25,9 +25,10 @@ from core.constants import (
     SUPPORTED_FORMATS,
     TAGS_JSON_FILE,
 )
-from core.utils import normalize_total_page
+from core.utils import get_preview_pages, normalize_total_page
 from protocol.compatibility import get_query_status_for_adapter_name
 from protocol.gateway import get_protocol_gateway
+from protocol.host_service import get_protocol_host_service
 from protocol.presentation import annotate_items, annotate_item
 from .runtime_guard import require_normal_space, require_third_party
 from application.teledrive_app_service import (
@@ -546,6 +547,40 @@ def comic_detail():
         return error_response(500, "服务器内部错误")
 
 
+def _preview_links(pages, urls):
+    result = {"preview_pages": [], "preview_urls": []}
+    if not isinstance(urls, list):
+        return result
+    for index, url in enumerate(urls):
+        if not isinstance(url, str) or not url.strip().startswith(("https://", "http://", "/")):
+            continue
+        page = normalize_total_page(pages[index]) if isinstance(pages, list) and index < len(pages) else 0
+        result["preview_pages"].append(page or index + 1)
+        result["preview_urls"].append(url.strip())
+    return result
+
+
+def _prepare_search_preview(detail, platform):
+    # Only use metadata already available here. Resolving links may require network I/O.
+    for key in ("preview_urls", "preview_image_urls", "preview_images", "preview_pages"):
+        links = _preview_links(detail.get("preview_pages"), detail.get(key))
+        if links["preview_urls"]:
+            detail.update(links)
+            return
+
+    images = detail.get("image_urls")
+    if isinstance(images, list) and images:
+        pages = get_preview_pages(len(images))
+        links = _preview_links(pages, [images[page - 1] for page in pages])
+        if links["preview_urls"]:
+            detail.update(links)
+            return
+
+    detail["preview_urls"] = []
+    manifest = get_protocol_host_service().resolve_comic_adapter_manifest(platform, capability="catalog.detail")
+    detail["can_resolve_preview"] = bool(manifest and manifest.has_capability("asset.preview.resolve"))
+
+
 @comic_bp.route('/third-party/detail', methods=['GET'])
 def third_party_comic_detail():
     from protocol.adapter_api import ProtocolAdapterAPI
@@ -577,6 +612,7 @@ def third_party_comic_detail():
                     error_logger.warning(f"第三方漫画详情未找到: comic_id={comic_id}, platform={platform}")
                     return error_response(404, "漫画在第三方平台不存在")
                 annotated = annotate_item(detail, platform_name=platform, media_type="comic", capability="catalog.detail")
+                _prepare_search_preview(annotated, platform)
                 return success_response(annotated)
             else:
                 error_logger.warning(f"第三方漫画详情返回空 albums: comic_id={comic_id}, platform={platform}")
@@ -588,6 +624,30 @@ def third_party_comic_detail():
     except Exception as e:
         error_logger.error(f"获取第三方漫画详情失败: {e}")
         return error_response(500, "服务器内部错误")
+
+
+@comic_bp.route('/third-party/preview', methods=['GET'])
+@require_third_party(error_response)
+def third_party_comic_preview():
+    comic_id = request.args.get("comic_id", "").strip()
+    platform = request.args.get("platform", "").strip()
+    total = request.args.get("total_page", type=int)
+    if not comic_id or not platform or not total or total < 1:
+        return error_response(400, "请提供漫画 ID、平台和有效页数")
+
+    try:
+        pages = get_preview_pages(total)
+        urls = get_protocol_host_service().execute_comic_adapter(
+            "asset.preview.resolve",
+            {"album_id": comic_id, "preview_pages": pages},
+            adapter_name=platform,
+        )
+        return success_response(_preview_links(pages, urls[:len(pages)] if isinstance(urls, list) else []))
+    except (ValueError, RuntimeError) as exc:
+        return error_response(400, str(exc))
+    except Exception as exc:
+        error_logger.warning(f"获取第三方漫画预览失败: comic_id={comic_id}, platform={platform}, {exc}")
+        return error_response(500, "获取预览图失败")
 
 
 @comic_bp.route('/images', methods=['GET'])

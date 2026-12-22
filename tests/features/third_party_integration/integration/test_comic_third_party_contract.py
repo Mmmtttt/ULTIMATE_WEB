@@ -15,6 +15,48 @@ def third_party_client(fake_third_party_client):
 
 
 @pytest.mark.integration
+def test_search_detail_resolves_sampled_preview_separately(third_party_client):
+    client = third_party_client["client"]
+    params = {"platform": "comic_alpha", "comic_id": "123"}
+    detail = client.get("/api/v1/comic/third-party/detail", query_string=params).get_json()
+    assert detail["code"] == 200
+    assert detail["data"]["can_resolve_preview"] is True
+    assert not detail["data"].get("preview_urls")
+
+    for total, pages in [(3, [1, 2, 3]), (1005, [1, 2, 3, 4, 5, 205, 405, 605, 805, 1005])]:
+        result = client.get(
+            "/api/v1/comic/third-party/preview", query_string={**params, "total_page": total}
+        ).get_json()
+        assert result["code"] == 200
+        assert result["data"]["preview_pages"] == pages
+        assert result["data"]["preview_urls"] == [
+            f"https://example.test/comic_alpha/123/{page}.jpg" for page in pages
+        ]
+
+    invalid = client.get("/api/v1/comic/third-party/preview", query_string=params).get_json()
+    assert invalid["code"] == 400
+
+
+@pytest.mark.integration
+def test_search_detail_keeps_page_numbers_for_embedded_previews(third_party_client, monkeypatch):
+    client = third_party_client["client"]
+    adapter = importlib.import_module("protocol.adapter_api").ProtocolAdapterAPI
+    images = [f"https://example.test/{page}.jpg" for page in range(1, 106)]
+    detail = {"preview_image_urls": [images[0], None, images[24]], "preview_pages": [1, 5, 25]}
+    monkeypatch.setattr(adapter, "get_album_by_id", lambda *args, **kwargs: detail)
+    params = {"platform": "comic_alpha", "comic_id": "123"}
+    result = client.get("/api/v1/comic/third-party/detail", query_string=params).get_json()["data"]
+    assert result["preview_urls"] == [images[0], images[24]]
+    assert result["preview_pages"] == [1, 25]
+
+    detail = {"image_urls": images}
+    result = client.get("/api/v1/comic/third-party/detail", query_string=params).get_json()["data"]
+    assert result["image_urls"] == images
+    assert result["preview_pages"] == [1, 2, 3, 4, 5, 25, 45, 65, 85, 105]
+    assert result["preview_urls"] == [images[p - 1] for p in result["preview_pages"]]
+
+
+@pytest.mark.integration
 def test_comic_third_party_config_save_parses_cookie_string_and_persists(third_party_client):
     """
     用例描述:

@@ -194,9 +194,18 @@ export const comicApi = {
    * @param {string} platform - 平台标识
    * @returns {Promise}
    */
-  thirdPartyDetail: (comicId, platform) => {
+  thirdPartyDetail: (comicId, platform, signal) => {
     return request.get('/v1/comic/third-party/detail', {
-      params: { comic_id: comicId, platform }
+      params: { comic_id: comicId, platform },
+      signal
+    })
+  },
+
+  thirdPartyPreview: (comicId, platform, totalPage, signal) => {
+    return request.get('/v1/comic/third-party/preview', {
+      params: { comic_id: comicId, platform, total_page: totalPage },
+      silentToast: true,
+      signal
     })
   },
   
