@@ -1,6 +1,6 @@
 <template>
   <video ref="player" class="clip" :class="{ ready }" :style="imageStyle"
-    playsinline muted preload="metadata" @loadedmetadata="seekClip" @seeked="begin"
+    playsinline :muted="muted || soundBlocked" preload="metadata" @loadedmetadata="seekClip" @seeked="begin"
     @playing="playing = true" @pause="playing = false" @timeupdate="track"
     @ended="repeat" @error="fail" />
   <div class="clip-tools" @click.stop @touchstart.stop @touchmove.stop @mousedown.stop>
@@ -8,7 +8,7 @@
     <span v-else-if="!ready">正在定位片段…</span>
     <template v-else>
       <button @click="toggle" :aria-label="playing ? '暂停片段' : '播放片段'"><van-icon :name="playing ? 'pause' : 'play'" /></button>
-      <button @click="toggleSound">{{ muted ? '静音' : '有声' }}</button>
+      <button @click="toggleSound">{{ soundBlocked ? '点击开声' : muted ? '静音' : '有声' }}</button>
       <button @click="shuffle">换一段</button>
       <span>{{ clock(state.position) }} / {{ clock(state.total) }}</span>
     </template>
@@ -16,17 +16,19 @@
 </template>
 
 <script setup>
-import { onMounted, onBeforeUnmount, ref } from 'vue'
-import { toBackendUrl } from '@/utils/url'
+import { onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { localPlaybackUrl } from '@/utils/localVideo'
 
 const props = defineProps({ item: Object, imageStyle: Object })
 const emit = defineEmits(['position'])
 const player = ref(null)
 const ready = ref(false)
 const playing = ref(false)
-const muted = ref(true)
+const muted = defineModel('muted', { type: Boolean, required: true })
 const error = ref('')
-const state = ref({ ...props.item.clip })
+const soundBlocked = ref(false)
+const state = ref({})
+let generation = 0
 let timeout
 let disposed = false
 let seeking = false
@@ -47,12 +49,30 @@ function fail() {
   emit('position', null)
 }
 
-function play() {
-  if (!disposed && !error.value && !document.hidden) {
-    player.value.play().catch(e => {
-      if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') fail()
-    })
+async function play() {
+  if (disposed || error.value || document.hidden) return
+  const el = player.value
+  const current = generation
+  try {
+    await el.play()
+  } catch (e) {
+    if (disposed || current !== generation || e.name === 'AbortError') return
+    if (e.name !== 'NotAllowedError') return fail()
+    if (!el.muted) {
+      soundBlocked.value = true
+      el.muted = true
+      return play()
+    }
+    playing.value = false
   }
+}
+
+function toggleSound() {
+  const next = !(muted.value || soundBlocked.value)
+  soundBlocked.value = false
+  muted.value = next
+  player.value.muted = next
+  if (!next && playing.value) play()
 }
 
 function begin() {
@@ -112,11 +132,6 @@ function toggle() {
   else play()
 }
 
-function toggleSound() {
-  muted.value = !muted.value
-  player.value.muted = muted.value
-}
-
 function visibility() {
   if (document.hidden) {
     resumeOnVisible = playing.value
@@ -124,14 +139,26 @@ function visibility() {
   } else if (resumeOnVisible) play()
 }
 
-onMounted(() => {
+function loadClip() {
+  generation++
+  clearTimeout(timeout)
+  player.value.pause()
+  ready.value = playing.value = soundBlocked.value = false
+  seeking = resumeOnVisible = false
+  error.value = ''
+  state.value = { ...props.item.clip }
   const { content_id, source, clip_episode } = props.item
   if (source !== 'local' || !Number.isInteger(clip_episode) || clip_episode < 1) return fail()
   state.value.part = clip_episode - 1
-  document.addEventListener('visibilitychange', visibility)
   timeout = setTimeout(fail, 20000)
-  player.value.muted = true
-  player.value.src = toBackendUrl(`/api/v1/video/local-stream/${encodeURIComponent(content_id)}?episode=${clip_episode}`)
+  player.value.muted = muted.value
+  player.value.src = localPlaybackUrl(`/api/v1/video/local-stream/${encodeURIComponent(content_id)}?episode=${clip_episode}`)
+}
+
+watch(() => props.item, loadClip, { flush: 'post' })
+onMounted(() => {
+  document.addEventListener('visibilitychange', visibility)
+  loadClip()
 })
 
 onBeforeUnmount(() => {

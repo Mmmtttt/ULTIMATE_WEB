@@ -5,7 +5,7 @@
       dragging: isDragging,
       'mobile-chrome-hidden': mobileChromeHidden,
       'mobile-chrome-disabled': !mobileChromeEnabled,
-      'mobile-header-off': isMobile && !mobileHeaderVisible
+      'mobile-header-off': !isDesktop && !mobileHeaderVisible
     }"
   >
     <!-- Desktop Sidebar -->
@@ -81,8 +81,8 @@
         'sidebar-collapsed-layout': isDesktop && sidebarCollapsed,
         'sidebar-hidden-layout': isDesktop && sidebarHidden,
         'with-header': mobileHeaderVisible,
-        'with-tabbar': isMobile && mobileChromeEnabled,
-        'mobile-safe-content': isMobile && !mobileHeaderVisible && !isReaderRoute,
+        'with-tabbar': mobileChromeEnabled,
+        'mobile-safe-content': !isDesktop && !mobileHeaderVisible && !isReaderRoute,
         'reader-immersive': isReaderRoute,
         'random-feed-immersive': isRandomFeedRoute
       }"
@@ -99,7 +99,7 @@
 
     <!-- Mobile Bottom Tabbar -->
     <transition name="tabbar-slide">
-      <van-tabbar v-if="isMobile && mobileChromeEnabled" route fixed>
+      <van-tabbar v-if="mobileChromeEnabled" route fixed>
         <van-tabbar-item to="/library" icon="home-o">本地库</van-tabbar-item>
         <van-tabbar-item to="/preview" icon="eye-o">预览库</van-tabbar-item>
         <van-tabbar-item to="/random-feed" icon="fire-o">随机流</van-tabbar-item>
@@ -110,7 +110,7 @@
     </transition>
 
     <!-- 移动端内容类型切换：悬浮、可拖拽、四边吸附 -->
-    <FloatingModeSwitch v-if="isMobile && mobileChromeEnabled && configStore.showFloatingModeSwitch" />
+    <FloatingModeSwitch v-if="mobileChromeEnabled && configStore.showFloatingModeSwitch" />
   </div>
 </template>
 
@@ -123,7 +123,7 @@ import FloatingModeSwitch from '@/components/common/FloatingModeSwitch.vue'
 import { comicApi } from '@/api/comic'
 import { useConfigStore, useRuntimeStore } from '@/stores'
 
-const { isDesktop, isMobile } = useDevice()
+const { isDesktop } = useDevice()
 const route = useRoute()
 const runtimeStore = useRuntimeStore()
 const configStore = useConfigStore()
@@ -165,7 +165,7 @@ const mobileChromeRoutes = new Set([
   'Mine'
 ])
 const mobileChromeEnabled = computed(() => {
-  return isMobile.value && mobileChromeRoutes.has(String(route.name || ''))
+  return !isDesktop.value && mobileChromeRoutes.has(String(route.name || ''))
 })
 
 // 悬浮切换按钮在场时顶栏只剩标题，干脆让位给内容；关掉悬浮窗才恢复顶栏。
@@ -211,7 +211,7 @@ watch(() => route.path, () => {
   resetMobileChrome()
 })
 
-watch(isMobile, () => {
+watch(isDesktop, () => {
   resetMobileChrome()
 })
 

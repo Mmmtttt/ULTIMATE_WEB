@@ -71,7 +71,16 @@ test("comic feed filters, steps to the next page and opens the same page it book
   await expect(card).toHaveCount(0);
 });
 
-async function prepareVideo(page, seekable) {
+async function prepareVideo(page, seekable, nativePlayback = false) {
+  if (nativePlayback) {
+    await page.addInitScript(() => localStorage.setItem("app_mode", "video"));
+  } else {
+    await mockMedia(page, seekable);
+  }
+  await openClips(page);
+}
+
+async function mockMedia(page, seekable) {
   await page.addInitScript((canSeek) => {
     localStorage.setItem("app_mode", "video");
     const proto = HTMLMediaElement.prototype;
@@ -83,8 +92,18 @@ async function prepareVideo(page, seekable) {
       duration: { get() { return 900; } },
       currentTime: { get() { return this.seconds || 0; }, set(v) { this.seconds = canSeek ? v : 0; } },
     });
-    proto.play = async function () { this.dispatchEvent(new Event("playing")); };
+    proto.play = async function () {
+      if (!this.muted && (window.blockSound || (window.audiblePlayer && window.audiblePlayer !== this))) {
+        throw new DOMException("Sound requires activation", "NotAllowedError");
+      }
+      if (!this.muted) window.audiblePlayer = this;
+      this.dispatchEvent(new Event("playing"));
+    };
+    proto.pause = function () { this.dispatchEvent(new Event("pause")); };
   }, seekable);
+}
+
+async function openClips(page) {
   await page.route("**/play-urls**", route => route.fulfill({
     json: { code: 200, data: { provider_groups: [{ key: "local", sources: [{ url: "/test.webm" }] }] } },
   }));
@@ -99,6 +118,75 @@ async function prepareVideo(page, seekable) {
   }));
   await page.getByText("短片", { exact: true }).click();
 }
+
+test("native playback advances after swiping with sound enabled", async ({ page }) => {
+  // A silent PCM track exercises native seeking and playback without a codec dependency.
+  const wav = Buffer.alloc(44 + 8000 * 60, 128);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(8000, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  await page.route("**/video/local-stream/**", route => {
+    const range = route.request().headers().range;
+    const start = Number(range?.match(/bytes=(\d+)/)?.[1] || 0);
+    const headers = { "Accept-Ranges": "bytes" };
+    if (range) headers["Content-Range"] = `bytes ${start}-${wav.length - 1}/${wav.length}`;
+    return route.fulfill({ status: range ? 206 : 200, headers, contentType: "audio/wav", body: wav.subarray(start) });
+  });
+  await prepareVideo(page, true, true);
+  await page.getByRole("button", { name: "静音", exact: true }).tap();
+  const card = page.locator(".feed-card").nth(1);
+  await card.evaluate(el => el.scrollIntoView({ behavior: "instant" }));
+  const clip = card.locator("video.clip.ready");
+  await expect(clip).toHaveJSProperty("paused", false);
+  await expect(clip).toHaveJSProperty("muted", false);
+  const start = await clip.evaluate(el => el.currentTime);
+  await expect.poll(() => clip.evaluate(el => el.currentTime)).toBeGreaterThan(start + 0.2);
+});
+
+test("clip sound follows the current feed until refresh", async ({ page }) => {
+  await prepareVideo(page, true);
+  const cards = page.locator(".feed-card");
+  const first = cards.first().locator("video.clip.ready");
+  const second = cards.nth(1).locator("video.clip.ready");
+  await expect(first).toHaveJSProperty("muted", true);
+  await page.getByRole("button", { name: "静音", exact: true }).tap();
+  await expect(first).toHaveJSProperty("muted", false);
+  await cards.nth(1).evaluate(el => el.scrollIntoView({ behavior: "instant" }));
+  await expect(second).toHaveJSProperty("muted", false);
+  await expect(cards.nth(1).getByLabel("暂停片段")).toBeVisible();
+  expect(await second.evaluate(el => el === window.audiblePlayer)).toBe(true);
+  await page.getByRole("button", { name: "有声", exact: true }).tap();
+  await cards.first().evaluate(el => el.scrollIntoView({ behavior: "instant" }));
+  await expect(first).toHaveJSProperty("muted", true);
+  await page.getByRole("button", { name: "静音", exact: true }).tap();
+  await expect(first).toHaveJSProperty("muted", false);
+  await openControls(page);
+  await page.getByTestId("random-feed-refresh").click();
+  await expect(first).toHaveJSProperty("muted", true);
+});
+
+test("blocked audible autoplay continues muted and can be unmuted again", async ({ page }) => {
+  await prepareVideo(page, true);
+  await page.getByRole("button", { name: "静音", exact: true }).tap();
+  await page.evaluate(() => { window.blockSound = true; });
+  const second = page.locator(".feed-card").nth(1);
+  await second.evaluate(el => el.scrollIntoView({ behavior: "instant" }));
+  await expect(second.getByLabel("暂停片段")).toBeVisible();
+  await expect(second.locator("video")).toHaveJSProperty("muted", true);
+  await page.evaluate(() => { window.blockSound = false; });
+  await second.getByText("点击开声").tap();
+  await expect(second.locator("video")).toHaveJSProperty("muted", false);
+  await expect(second.getByLabel("暂停片段")).toBeVisible();
+});
 
 test("one active clip loops 30s and sends the current timestamp, not the start, to the original player", async ({ page }) => {
   await prepareVideo(page, true);

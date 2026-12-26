@@ -128,7 +128,7 @@ def test_generate_local_video_thumbnails_persists_assets_and_cover_selection(tmp
     assert payload.get("local_thumbnail_capability", {}).get("show_generate_action") is True
     assert payload.get("local_thumbnail_capability", {}).get("can_select_cover") is True
 
-    asset_dir = Path(service._resolve_video_local_asset_dir(service._video_repo.video))
+    asset_dir = tmp_path / "data" / "video" / "LOCAL" / video.id
     assert (asset_dir / "cover.jpg").is_file()
     assert (asset_dir / "thumbs" / "thumb-0001.jpg").is_file()
     assert (asset_dir / "thumbs" / "thumb-0020.jpg").is_file()
@@ -176,7 +176,45 @@ def test_select_local_thumbnail_as_cover_copies_requested_thumbnail_and_updates_
     assert str(payload.get("cover_path_local") or "").endswith("/cover.jpg")
     assert str(payload.get("local_cover_asset_version") or "").isdigit()
     assert str(payload.get("local_cover_asset_version")) != "1000"
-    assert cover_path.read_bytes() == (thumbs_dir / "thumb-0003.jpg").read_bytes()
+    # Legacy thumbnails remain readable, but a shared legacy cover is never overwritten.
+    assert cover_path.read_bytes() == b"old-cover"
+    new_cover = asset_dir.parent / video.id / "cover.jpg"
+    assert new_cover.read_bytes() == (thumbs_dir / "thumb-0003.jpg").read_bytes()
+
+
+def test_same_folder_video_batch_keeps_independent_thumbnails_and_covers(tmp_path, monkeypatch):
+    folder = tmp_path / "imports"
+    folder.mkdir()
+    videos = {}
+    service = _make_service(tmp_path, Video(id="LOCALV_A", code="A", title="A"), monkeypatch)
+    for name in ("A", "B"):
+        source = folder / f"{name}.mp4"
+        source.write_bytes(name.encode())
+        storage = service._resolve_import_episode_storage([{"source_path": str(source)}])
+        video = Video(id=f"LOCALV_{name}", code=name, title=name, source_origin="local_import", **storage)
+        videos[video.id] = video
+    monkeypatch.setattr(service._video_repo, "get_by_id", videos.get)
+    monkeypatch.setattr(service._video_repo, "get_all", lambda: list(videos.values()))
+    monkeypatch.setattr(video_app_module, "probe_local_video_thumbnail_runtime",
+                        lambda: {"supported": True, "ffmpeg_path": "fake-ffmpeg"})
+
+    def generate(self, *, video_path, output_dir, count, width):
+        for index in range(count):
+            frame = Path(output_dir) / f"thumb-{index + 1:04d}.jpg"
+            frame.write_bytes(Path(video_path).read_bytes() + str(index).encode())
+        return {"thumbnail_count": count, "default_cover_index": 10}
+
+    monkeypatch.setattr(video_app_module.FFmpegLocalVideoThumbnailService, "generate_thumbnails", generate)
+    for video_id in ("LOCALV_A", "LOCALV_B", "LOCALV_A"):
+        assert service.generate_local_video_thumbnails(video_id).success
+    assert service.select_local_thumbnail_as_cover("LOCALV_A", 2).success
+    for video in videos.values():
+        cover = Path(service._resolve_static_asset_abs_path(video.cover_path_local))
+        assert cover.read_bytes() == (b"A2" if video.code == "A" else b"B10")
+        assert len(video.thumbnail_images_local) == 20
+        for index, url in enumerate(video.thumbnail_images_local):
+            frame = Path(service._resolve_static_asset_abs_path(url))
+            assert frame.read_bytes() == f"{video.code}{index}".encode()
 
 
 def test_local_thumbnail_capability_requires_runtime_support_and_existing_source(tmp_path, monkeypatch):

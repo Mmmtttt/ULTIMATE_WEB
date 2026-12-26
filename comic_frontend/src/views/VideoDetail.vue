@@ -675,6 +675,7 @@ import { useDetailPlayback } from '@/composables/useVideoPositions'
 import { copyTextToClipboard } from '@/runtime/browser'
 import { applyListMembershipChanges, buildListChangeMessage, getCoverUrl } from '@/utils'
 import { toBackendUrl } from '@/utils/url'
+import { localPlaybackUrl } from '@/utils/localVideo'
 import {
   buildEpisodeListFromPlayableSources,
   resolvePlayProviderGroups,
@@ -2333,7 +2334,7 @@ async function playStream(stream) {
 
   // Resolve relative URLs to absolute — <video> src isn't routed through axios
   // and would resolve against Capacitor's WebView origin instead of Flask backend.
-  const absoluteUrl = toBackendUrl(url) || url
+  const absoluteUrl = localPlaybackUrl(url)
 
   console.log('播放URL:', absoluteUrl)
 
@@ -2408,6 +2409,15 @@ async function handlePlayerElementError(event) {
   const errorLabel = errorLabels[mediaErrorCode] || `UNKNOWN(${mediaErrorCode})`
 
   const videoSrc = event?.target?.src || event?.target?.currentSrc || ''
+  if (videoSrc && mediaErrorCode >= 2) {
+    const original = new URL(videoSrc)
+    if (original.pathname.startsWith('/api/v1/video/local-stream/') && original.searchParams.get('compat') === 'hvc1') {
+      original.searchParams.delete('compat')
+      event.target.src = original.href
+      event.target.play().catch(e => console.warn('原始视频重试失败:', e))
+      return
+    }
+  }
 
   console.error('主播放器加载失败', {
     videoId: videoId.value,

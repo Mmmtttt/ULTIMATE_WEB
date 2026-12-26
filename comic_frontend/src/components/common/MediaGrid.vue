@@ -158,7 +158,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['click', 'toggle-favorite', 'select', 'play', 'direct-read'])
-const { isMobile, isDesktop } = useDevice()
+const { isMobile } = useDevice()
 
 const HOVER_DELAY = 600
 const hoverTimers = reactive({})
@@ -209,7 +209,7 @@ const priorityCoverCount = computed(() => {
 
 const gridClassList = computed(() => ({
   'grid-mobile': isMobile.value,
-  'grid-desktop': isDesktop.value,
+  'grid-desktop': !isMobile.value,
   'mode-large': resolvedViewMode.value === 'large',
   'mode-medium': resolvedViewMode.value === 'medium',
   'mode-small': resolvedViewMode.value === 'small',

@@ -52,6 +52,7 @@
       >
         <div
           class="feed-image-shell"
+          :id="clips ? 'clip-slot-' + index : undefined"
           @click="handleImageTap(index, $event)"
           @wheel="handleWheel($event, index)"
           @touchstart="handleTouchStart($event, index)"
@@ -60,8 +61,6 @@
           @touchcancel="handleTouchEnd($event, index)"
           @mousedown.prevent="startMouseDrag($event, index)"
         >
-          <FeedClip v-if="clips && index === activeIndex && !navigatingAway"
-            :item="item" :image-style="getImageStyle(index)" @position="item.clip = $event" />
           <img v-if="item.image_url"
             class="feed-image"
             draggable="false"
@@ -102,6 +101,12 @@
           </div>
         </div>
       </article>
+
+      <!-- Keep the user-activated media element when moving between cards. -->
+      <Teleport v-if="clips && currentItem && !navigatingAway" defer :to="'#clip-slot-' + activeIndex">
+        <FeedClip v-model:muted="modeState.clipMuted" :item="currentItem"
+          :image-style="getImageStyle(activeIndex)" @position="currentItem.clip = $event" />
+      </Teleport>
 
       <div v-if="loadingMore" class="tail-loading">
         <van-loading size="20px" />

@@ -1185,6 +1185,8 @@ def local_import_from_path():
 
 @video_bp.route('/local-stream/<video_id>', methods=['GET', 'HEAD'])
 def stream_local_video(video_id):
+    from application.mp4_compat import ipad_mp4_changes, overlay_chunk
+
     try:
         episode_index = request.args.get("episode", default=0, type=int) or 0
         resolved = video_service.resolve_local_video_file_path(video_id, episode_index=episode_index)
@@ -1194,6 +1196,7 @@ def stream_local_video(video_id):
         file_size = os.path.getsize(resolved)
         guessed_type, _ = mimetypes.guess_type(resolved)
         content_type = guessed_type or "video/mp4"
+        changes = ipad_mp4_changes(resolved) if request.args.get("compat") == "hvc1" else ()
 
         # Handle Range requests. Mobile browsers often probe with "bytes=0-";
         # keep that first response bounded so playback can start quickly.
@@ -1224,6 +1227,8 @@ def stream_local_video(video_id):
                             data = f.read(min(LOCAL_VIDEO_STREAM_CHUNK_SIZE, remaining))
                             if not data:
                                 break
+                            if changes:
+                                data = overlay_chunk(data, start + chunk_size - remaining, changes)
                             remaining -= len(data)
                             yield data
 
@@ -1248,7 +1253,7 @@ def stream_local_video(video_id):
                     chunk = f.read(LOCAL_VIDEO_STREAM_CHUNK_SIZE)
                     if not chunk:
                         break
-                    yield chunk
+                    yield overlay_chunk(chunk, f.tell() - len(chunk), changes) if changes else chunk
 
         resp.response = generate()
         return resp

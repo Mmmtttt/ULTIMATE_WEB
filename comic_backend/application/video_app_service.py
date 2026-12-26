@@ -4534,12 +4534,14 @@ class VideoAppService(BaseContentAppService):
         source_dir, root_url, source_key = self._build_preview_asset_root(video_id, source)
 
         os.makedirs(source_dir, exist_ok=True)
-        if source_key == "local":
+        if source_key == "local" and not self._is_local_video_id(video_id):
             local_video = self._video_repo.get_by_id(str(video_id or "").strip())
             asset_dir = self._resolve_video_local_asset_dir(local_video)
             if not asset_dir:
                 asset_dir = os.path.join(source_dir, self._sanitize_video_asset_id(video_id))
         else:
+            # Referenced LOCAL videos can share a source folder. Never use it
+            # as the owner of replaceable cover and thumbnail files.
             asset_dir = os.path.join(source_dir, self._sanitize_video_asset_id(video_id))
         os.makedirs(asset_dir, exist_ok=True)
 
