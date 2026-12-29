@@ -9,7 +9,11 @@ output
 build
 !build/
 !build/resident_dependency_pools.json
-data
+# 仅排除构建上下文根目录下的宿主运行时目录，避免误伤 comic_backend 下同名源码目录
+/data
+/data_private
+/config
+/plugins
 tests
 **/__pycache__/
 **/*.pyc

@@ -41,7 +41,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BACKEND_PLUGIN_ROOTS_ONLY=1 \
     ULTIMATE_PLUGIN_DEP_ROOTS=/app/runtime_deps/python \
     BACKEND_PLUGIN_DEP_ROOTS=/app/runtime_deps/python \
-    ULTIMATE_PLUGIN_DEP_MANIFEST=/app/runtime_deps/dependency_pool_manifest.json
+    ULTIMATE_PLUGIN_DEP_MANIFEST=/app/runtime_deps/dependency_pool_manifest.json \
+    ULTIMATE_DATA_DIR=/UltimateData \
+    ULTIMATE_PRIVATE_DATA_DIR=/UltimateData_private
 
 WORKDIR /app
 
@@ -74,7 +76,7 @@ COPY comic_frontend/frontend_server.py /app/comic_frontend/
 COPY scripts/docker_server.py /app/
 COPY --from=frontend-builder /build/comic_frontend/dist /app/comic_frontend/dist
 
-VOLUME ["/app/plugins", "/app/comic_backend/data"]
+VOLUME ["/app/plugins", "/UltimateData", "/UltimateData_private"]
 
 EXPOSE 5000
 
