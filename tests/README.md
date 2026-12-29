@@ -23,7 +23,7 @@
     - `SERVER_CONFIG_PATH`
     - `THIRD_PARTY_CONFIG_PATH`
     - `BACKEND_ENABLE_THIRD_PARTY=0`
-- 所有读写仅发生在沙箱内，不会触碰真实 `comic_backend/data`。
+- 所有读写仅发生在沙箱内，不会触碰真实数据目录（默认 `./../UltimateData` 与 `UltimateData_private`）。
 - 第三方能力默认不连外网，只验证调用契约；必要时使用 mock/stub。
 
 ## 4. 目录规范（可追溯）

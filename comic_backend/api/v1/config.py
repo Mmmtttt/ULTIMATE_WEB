@@ -21,6 +21,8 @@ from core.constants import (
     load_server_config,
     save_server_config,
     resolve_configured_data_dir,
+    resolve_default_data_dir,
+    resolve_default_private_data_dir,
     SERVER_CONFIG_PATH,
     VIDEO_RECOMMENDATION_CACHE_DIR,
     VIDEO_RECOMMENDATION_JSON_FILE,
@@ -86,7 +88,10 @@ def error_response(code, msg):
 
 
 def _default_server_config():
-    return copy.deepcopy(DEFAULT_SERVER_CONFIG)
+    config = copy.deepcopy(DEFAULT_SERVER_CONFIG)
+    config.setdefault("storage", {})["data_dir"] = resolve_default_data_dir()
+    config.setdefault("auth", {})["private_data_dir"] = resolve_default_private_data_dir()
+    return config
 
 
 def _load_server_config():
@@ -588,15 +593,17 @@ def reset_config():
 def get_system_config():
     try:
         server_config = _load_server_config()
+        default_data_dir = str(_default_server_config().get('storage', {}).get('data_dir', '') or '')
         configured_data_dir = (
             server_config.get('storage', {}).get('data_dir')
             if isinstance(server_config, dict)
-            else './comic_backend/data'
+            else default_data_dir
         )
-        configured_data_dir = str(configured_data_dir or './comic_backend/data')
+        configured_data_dir = str(configured_data_dir or default_data_dir)
         resolved_data_dir = _resolve_data_dir(configured_data_dir)
 
         return success_response({
+            'default_data_dir': default_data_dir,
             'configured_data_dir': configured_data_dir,
             'resolved_data_dir': resolved_data_dir,
             'current_runtime_data_dir': os.path.abspath(DATA_DIR),

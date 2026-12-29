@@ -81,3 +81,17 @@ def test_private_data_dir_default_and_legacy_relative_value_resolve_next_to_norm
         lambda: {"auth": {"private_data_dir": "./../UltimateData_private"}},
     )
     assert Path(storage_layout._resolve_private_data_dir()) == normal_dir.parent / "UltimateData_private"
+
+
+def test_private_data_dir_legacy_aliases_follow_env_default(tmp_path, monkeypatch):
+    from core import config_paths
+
+    monkeypatch.setenv(config_paths.DEFAULT_PRIVATE_DATA_DIR_ENV, "SecretSpace")
+    normal_dir = tmp_path / "data_parent" / "UltimateData"
+    monkeypatch.setattr(storage_layout, "_NORMAL_DATA_DIR", str(normal_dir))
+    monkeypatch.setattr(
+        storage_layout,
+        "_load_server_config",
+        lambda: {"auth": {"private_data_dir": "./../SecretSpace"}},
+    )
+    assert Path(storage_layout._resolve_private_data_dir()) == normal_dir.parent / "SecretSpace"

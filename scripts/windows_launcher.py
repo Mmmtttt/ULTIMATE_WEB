@@ -27,6 +27,27 @@ from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 
+# 与 comic_backend/core/config_paths.py 保持一致的环境变量契约。
+# 本启动器是独立进程，不能 import 后端配置模块（会触发后端配置初始化副作用），
+# 因此在此声明同一份环境变量与回退默认值，读写同一组变量。
+DEFAULT_DATA_DIR_ENV = "ULTIMATE_DATA_DIR"
+DEFAULT_PRIVATE_DATA_DIR_ENV = "ULTIMATE_PRIVATE_DATA_DIR"
+_FALLBACK_DEFAULT_DATA_DIR = "./../UltimateData"
+_FALLBACK_DEFAULT_PRIVATE_DATA_DIR = "UltimateData_private"
+
+
+def _default_data_dir() -> str:
+    return (os.environ.get(DEFAULT_DATA_DIR_ENV, "") or "").strip() or _FALLBACK_DEFAULT_DATA_DIR
+
+
+def _default_private_data_dir() -> str:
+    return (os.environ.get(DEFAULT_PRIVATE_DATA_DIR_ENV, "") or "").strip() or _FALLBACK_DEFAULT_PRIVATE_DATA_DIR
+
+
+def _default_private_dir_name() -> str:
+    return os.path.basename(_default_private_data_dir().replace("\\", "/").rstrip("/"))
+
+
 APP_TITLE = "Ultimate Web 控制中心"
 MAX_LOG_LINES = 4000
 STARTUP_TIMEOUT_SECONDS = 45
@@ -159,7 +180,7 @@ def _config_bool(value: object, default: bool = False) -> bool:
 def _resolve_data_path(root: Path, configured: object) -> Path:
     raw = os.path.expandvars(os.path.expanduser(str(configured or "").strip()))
     if not raw:
-        raw = "./../UltimateData"
+        raw = _default_data_dir()
     path = Path(raw)
     return path.resolve() if path.is_absolute() else (root / path).resolve()
 
@@ -170,8 +191,9 @@ def _resolve_private_data_path(root: Path, config: dict) -> Path:
     if not configured:
         return normal.parent / f"{normal.name}_private"
     normalized = configured.replace("\\", "/").strip()
-    if normalized in {"../UltimateData_private", "./../UltimateData_private"}:
-        return (normal.parent / "UltimateData_private").resolve()
+    private_name = _default_private_dir_name()
+    if normalized in {f"../{private_name}", f"./../{private_name}"}:
+        return (normal.parent / private_name).resolve()
     raw = Path(os.path.expandvars(os.path.expanduser(configured)))
     return raw.resolve() if raw.is_absolute() else (normal.parent / raw).resolve()
 
@@ -1172,8 +1194,8 @@ class LauncherApp:
         row(backend_card, "正常空间端口", "normal_port", str(_port(auth.get("normal_port"), 5001)))
 
         storage_card = section("数据目录", "正常空间与隐私空间使用相互独立的文件目录")
-        row(storage_card, "正常空间目录", "data_dir", str(storage.get("data_dir", "./../UltimateData")), True)
-        row(storage_card, "隐私空间目录", "private_data_dir", str(auth.get("private_data_dir", "UltimateData_private")), True)
+        row(storage_card, "正常空间目录", "data_dir", str(storage.get("data_dir", _default_data_dir())), True)
+        row(storage_card, "隐私空间目录", "private_data_dir", str(auth.get("private_data_dir", _default_private_data_dir())), True)
         fields["migrate_data"] = self.tk.BooleanVar(dialog, value=False)
         check(storage_card, fields["migrate_data"], "迁移现有数据到新目录", "源目录保留，软链接跳过；迁移完成后需要重启服务")
 

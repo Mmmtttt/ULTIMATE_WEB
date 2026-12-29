@@ -509,15 +509,8 @@ npm install
 
 **快速启动**：
 ```bash
-# 拉取镜像
-docker pull mmmtttt/ultimate_web:latest
-
-# 运行容器
-docker run -d \
-  --name ultimate_web \
-  -p 5000:5000 \
-  -v ./data:/app/comic_backend/data \
-  mmmtttt/ultimate_web:latest
+# 在项目根目录执行，自动持久化数据、配置与插件
+docker compose up -d
 ```
 
 **访问地址**：https://localhost:5000
@@ -535,10 +528,12 @@ docker run -d \
 | 第三方同步 | ✅ |
 | 数据持久化 | ✅（需挂载数据目录） |
 
-**数据持久化**：
-- 将宿主机目录映射到容器内 `/app/comic_backend/data`
-- 配置目录映射：`./config:/app/comic_backend/data/config`
-- 媒体目录映射：`./comics:/app/comic_backend/data/comics`
+**数据持久化**（`docker compose` 默认已挂载）：
+- 正常空间：`./data:/UltimateData`
+- 隐私空间：`./data_private:/UltimateData_private`
+- 配置目录：`./config:/app/config`
+- 插件目录：`./plugins:/app/plugins`
+- 媒体目录（可选）：例如 `/volume1/library/comics:/library/comics`，导入时填写容器内路径
 
 ---
 
@@ -848,7 +843,6 @@ docker run -d \
 - [开发者手册](开发者文档/开发者手册.md) - 环境配置、打包发布、架构设计
 - [三平台构建手册](开发者文档/三平台可执行文件构建手册.md) - Windows/Linux/Android 打包
 - [同步设计文档](开发者文档/同步设计与增量传输实现说明.md) - 数据同步机制
-- [NAS 与 Docker 部署说明](开发者文档/NAS与Docker部署说明.md) - NAS 容器部署、路径映射、数据迁移与注意事项
 - [软连接导入架构与限制](开发者文档/软连接导入架构与限制.md) - `soft_ref` 协议抽象、读取链路、扩展点与当前限制
 
 ---
