@@ -188,7 +188,7 @@
           <van-field
             v-model="systemDataDir"
             label="data_dir"
-            placeholder="例如 ./comic_backend/data 或 D:\\MyData\\ULTIMATE"
+            :placeholder="defaultDataDir ? '例如 ' + defaultDataDir : ''"
           />
           <div class="inline-actions">
             <van-button
@@ -369,6 +369,7 @@ const backgroundLabel = computed(() => backgroundMap[backgroundValue.value] || b
 const systemDataDir = ref('')
 const runtimeDataDir = ref('')
 const resolvedDataDir = ref('')
+const defaultDataDir = ref('')
 const savingSystemConfigMode = ref('')
 const configDirInput = ref('')
 const runtimeConfigDir = ref('')
@@ -451,6 +452,7 @@ async function loadSystemConfig() {
     systemDataDir.value = response.data.configured_data_dir || ''
     runtimeDataDir.value = response.data.current_runtime_data_dir || ''
     resolvedDataDir.value = response.data.resolved_data_dir || ''
+    defaultDataDir.value = response.data.default_data_dir || ''
   } catch (error) {
     showFailToast(error?.message || '加载系统配置失败')
   }
