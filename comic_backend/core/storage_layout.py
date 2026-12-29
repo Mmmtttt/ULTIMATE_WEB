@@ -1,7 +1,11 @@
 import os
 import threading
 
-from core.config_paths import resolve_configured_data_dir, _load_server_config
+from core.config_paths import (
+    resolve_configured_data_dir,
+    resolve_default_private_data_dir,
+    _load_server_config,
+)
 
 
 # ========== 空间模式常量 ==========
@@ -27,6 +31,17 @@ def set_current_space_mode(mode: str):
 _NORMAL_DATA_DIR = resolve_configured_data_dir()
 
 # 隐私空间目录 - 从配置读取，默认在正常空间旁边
+def _default_private_dir_name() -> str:
+    """隐私空间默认目录名，跟随部署层的环境变量，避免写死历史路径。"""
+    return os.path.basename(resolve_default_private_data_dir().replace("\\", "/").rstrip("/"))
+
+
+def _legacy_private_dir_aliases() -> set[str]:
+    """兼容旧配置里的相对写法，别名由当前默认目录名推导。"""
+    name = _default_private_dir_name()
+    return {f"../{name}", f"./../{name}"}
+
+
 def _resolve_private_data_dir() -> str:
     try:
         auth_cfg = (_load_server_config() or {}).get("auth", {}) or {}
@@ -36,8 +51,8 @@ def _resolve_private_data_dir() -> str:
                 return os.path.abspath(private_dir)
             parent = os.path.dirname(_NORMAL_DATA_DIR)
             normalized_private_dir = private_dir.replace("\\", "/").strip()
-            if normalized_private_dir in {"../UltimateData_private", "./../UltimateData_private"}:
-                return os.path.abspath(os.path.join(parent, "UltimateData_private"))
+            if normalized_private_dir in _legacy_private_dir_aliases():
+                return os.path.abspath(os.path.join(parent, _default_private_dir_name()))
             return os.path.abspath(os.path.join(parent, private_dir))
     except Exception:
         pass

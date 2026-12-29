@@ -12,6 +12,28 @@ from core.startup_lock import startup_lock
 DEFAULT_PROJECT_PASSWORD = "123456"
 
 
+# 数据目录默认值统一由环境变量提供，未设置时回退到与配置模板一致的命名值。
+# 这两个回退常量是全项目唯一的默认值定义点，业务代码不再自行写死数据目录路径。
+DEFAULT_DATA_DIR_ENV = "ULTIMATE_DATA_DIR"
+DEFAULT_PRIVATE_DATA_DIR_ENV = "ULTIMATE_PRIVATE_DATA_DIR"
+_FALLBACK_DEFAULT_DATA_DIR = "./../UltimateData"
+_FALLBACK_DEFAULT_PRIVATE_DATA_DIR = "UltimateData_private"
+
+
+def _read_env_value(env_key: str) -> str:
+    return str(os.environ.get(env_key, "") or "").strip()
+
+
+def resolve_default_data_dir() -> str:
+    """正常空间默认数据目录；配置文件中显式的 storage.data_dir 仍优先于它。"""
+    return _read_env_value(DEFAULT_DATA_DIR_ENV) or _FALLBACK_DEFAULT_DATA_DIR
+
+
+def resolve_default_private_data_dir() -> str:
+    """隐私空间默认目录名/绝对路径；配置文件中显式的 auth.private_data_dir 仍优先。"""
+    return _read_env_value(DEFAULT_PRIVATE_DATA_DIR_ENV) or _FALLBACK_DEFAULT_PRIVATE_DATA_DIR
+
+
 DEFAULT_SERVER_CONFIG = {
     "backend": {
         "host": "0.0.0.0",
@@ -29,11 +51,11 @@ DEFAULT_SERVER_CONFIG = {
         "ssl_cert_path": "",
         "ssl_key_path": "",
     },
-    "storage": {"data_dir": "./../UltimateData"},
+    "storage": {"data_dir": resolve_default_data_dir()},
     "auth": {
         "enabled": True,
         "password": DEFAULT_PROJECT_PASSWORD,
-        "private_data_dir": "UltimateData_private",
+        "private_data_dir": resolve_default_private_data_dir(),
         "private_port": 5000,
         "normal_port": 5001,
         "secret_key": "ultimate-web-default-secret-key-change-me",
@@ -203,6 +225,13 @@ def _create_config_from_template(path: str, template_path: str, fallback: dict) 
     os.makedirs(parent_dir, exist_ok=True)
     payload = _load_json_template(template_path, fallback)
     if fallback is DEFAULT_SERVER_CONFIG:
+        # 首次生成的配置必须继承环境变量，否则模板里的静态路径会覆盖部署层设置。
+        storage = payload.setdefault("storage", {})
+        if isinstance(storage, dict):
+            storage["data_dir"] = resolve_default_data_dir()
+        auth = payload.setdefault("auth", {})
+        if isinstance(auth, dict):
+            auth["private_data_dir"] = resolve_default_private_data_dir()
         save_server_config(path, payload)
         return
     with open(path, "w", encoding="utf-8") as f:
@@ -344,31 +373,27 @@ def _load_server_config():
     return load_server_config(SERVER_CONFIG_PATH)
 
 
+def _android_default_data_dir_values() -> set[str]:
+    """Android 打包运行时把当前默认目录视作历史默认值，统一改投 app_data。"""
+    default_dir = resolve_default_data_dir().replace("\\", "/").strip().lower()
+    canonical = os.path.normpath(default_dir).replace("\\", "/")
+    return {"", ".", "./data", "data", canonical, f"./{canonical}"}
+
+
 def resolve_configured_data_dir(configured_data_dir: str | None = None) -> str:
+    default_data_dir = resolve_default_data_dir()
     if configured_data_dir is None:
         config = _load_server_config()
         storage = config.get("storage", {}) if isinstance(config, dict) else {}
-        configured_data_dir = storage.get(
-            "data_dir",
-            DEFAULT_SERVER_CONFIG.get("storage", {}).get("data_dir", "./comic_backend/data"),
-        )
+        configured_data_dir = storage.get("data_dir", default_data_dir)
 
-    configured_data_dir = str(
-        configured_data_dir or DEFAULT_SERVER_CONFIG.get("storage", {}).get("data_dir", "./comic_backend/data")
-    ).strip()
+    configured_data_dir = str(configured_data_dir or default_data_dir).strip()
     configured_data_dir = os.path.expandvars(os.path.expanduser(configured_data_dir))
     runtime_profile = str(os.environ.get("BACKEND_RUNTIME_PROFILE", "")).strip().lower()
     android_files_dir = str(os.environ.get("ANDROID_APP_FILES_DIR", "")).strip()
 
     if runtime_profile == "android" and android_files_dir:
-        default_values = {
-            "",
-            ".",
-            "./comic_backend/data",
-            "comic_backend/data",
-            "./data",
-            "data",
-        }
+        default_values = _android_default_data_dir_values()
         if configured_data_dir.replace("\\", "/").strip().lower() in default_values:
             return os.path.abspath(os.path.join(android_files_dir, "app_data"))
         if not os.path.isabs(configured_data_dir):
