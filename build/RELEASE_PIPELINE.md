@@ -34,7 +34,11 @@ Docker follows the desktop `external` plugin model: the image contains the main
 application and the external resident dependency pool, while plugin code is
 installed into `/app/plugins`. The Compose example persists that directory with
 `./plugins:/app/plugins`, so rebuilding or upgrading the image does not remove
-installed plugins. Docker builds do not fetch or embed third-party submodules.
+installed plugins. Data is persisted into `./data:/UltimateData` (normal space),
+`./data_private:/UltimateData_private` (private space) and `./config:/app/config`;
+the default data dirs are driven by the `ULTIMATE_DATA_DIR` /
+`ULTIMATE_PRIVATE_DATA_DIR` environment variables. Docker builds do not fetch or
+embed third-party submodules.
 
 Example:
 
