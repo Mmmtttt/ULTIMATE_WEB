@@ -99,3 +99,17 @@ def test_docker_compose_publishes_backend_to_host_loopback_by_default():
 
     assert '"127.0.0.1:5000:5000"' in compose_text
     assert '- "5000:5000"' not in compose_text
+
+
+def test_docker_data_volumes_are_env_driven_and_not_shadowed():
+    compose_text = (ROOT_DIR / "docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile_text = (ROOT_DIR / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "/app/comic_backend/data" not in compose_text
+    assert "/app/comic_backend/data" not in dockerfile_text
+    assert "ULTIMATE_DATA_DIR" in compose_text
+    assert "ULTIMATE_PRIVATE_DATA_DIR" in compose_text
+    assert "${ULTIMATE_DATA_DIR:-/UltimateData}" in compose_text
+    assert "${ULTIMATE_PRIVATE_DATA_DIR:-/UltimateData_private}" in compose_text
+    assert '"/UltimateData"' in dockerfile_text
+    assert '"/UltimateData_private"' in dockerfile_text
